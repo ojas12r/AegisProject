@@ -10,6 +10,8 @@ import random
 import logging
 from typing import Optional
 
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
+
 logger = logging.getLogger(__name__)
 
 
@@ -121,37 +123,26 @@ class TechnicalAgent:
 
 
 class SentimentAgent:
-    """Analyzes market sentiment using volume, momentum, and simulated news"""
+    """Analyzes market sentiment using volume, momentum, and REAL news headlines.
+
+    News sentiment is computed with VADER (a lexicon/rule-based sentiment
+    analyzer well-suited to short, punchy text like headlines) run over
+    actual recent headlines for the ticker, fetched via yfinance. If no
+    headlines are available (provider outage, no recent coverage, etc.)
+    this agent falls back to volume/momentum-only analysis and says so
+    explicitly — it no longer fabricates a "news sentiment" score.
+    """
 
     name = "Market Sentiment Agent"
+    _vader = SentimentIntensityAnalyzer()
 
-    SENTIMENT_TEMPLATES = {
-        "bullish": [
-            "Institutional accumulation detected — large block trades on upticks suggest smart money positioning.",
-            "Sector rotation into growth assets accelerating. Risk-on sentiment driving flows.",
-            "Analyst consensus upgrades exceeding downgrades 3:1 ratio this week.",
-            "Options market showing increased call activity — bulls paying premium for upside exposure.",
-        ],
-        "bearish": [
-            "Unusual put/call ratio spike indicating hedging activity — institutional caution elevated.",
-            "Macro headwinds persist: yields rising, dollar strengthening — risk-off rotation underway.",
-            "Short interest increasing. Short sellers building positions at current price levels.",
-            "Earnings revisions turning negative. Forward guidance disappointing analyst estimates.",
-        ],
-        "neutral": [
-            "Mixed signals from options flow — market awaiting macro catalyst before directional commitment.",
-            "News flow balanced. No material positive or negative catalysts identified in current window.",
-            "Volume patterns inconclusive. Neither conviction buying nor distribution detected.",
-        ]
-    }
-
-    def analyze(self, features_df: pd.DataFrame) -> dict:
+    def analyze(self, features_df: pd.DataFrame, news_headlines: Optional[list] = None) -> dict:
         latest = features_df.iloc[-1]
+        news_headlines = news_headlines or []
 
         # Volume-based sentiment
         vol_ratio = latest.get('Volume_Ratio', 1.0)
         momentum = latest.get('Momentum_10', 0)
-        roc = latest.get('ROC', 0)
 
         vol_sentiment = 0
         reasoning = []
@@ -179,14 +170,39 @@ class SentimentAgent:
         else:
             reasoning.append(f"10-day momentum flat at {momentum*100:.2f}% — no directional conviction from participants.")
 
-        # Simulated news sentiment score
-        news_score = np.random.normal(0.1 + momentum * 2, 0.3)
-        news_score = np.clip(news_score, -1, 1)
-        sentiment_direction = "bullish" if news_score > 0.1 else ("bearish" if news_score < -0.1 else "neutral")
-        news_snippet = random.choice(self.SENTIMENT_TEMPLATES[sentiment_direction])
-        reasoning.append(f"[News Sentiment] {news_snippet}")
+        # Real news sentiment via VADER over actual fetched headlines
+        news_scores = []
+        headline_details = []
+        for h in news_headlines:
+            title = h.get("title", "")
+            if not title:
+                continue
+            compound = self._vader.polarity_scores(title)["compound"]
+            news_scores.append(compound)
+            headline_details.append({
+                "title": title,
+                "publisher": h.get("publisher"),
+                "link": h.get("link"),
+                "compound_score": round(compound, 3),
+            })
 
-        avg_sentiment = np.mean([vol_sentiment, mom_sentiment, news_score * 2])
+        has_news = len(news_scores) > 0
+        news_score = float(np.mean(news_scores)) if has_news else 0.0
+
+        if has_news:
+            sentiment_direction = "bullish" if news_score > 0.1 else ("bearish" if news_score < -0.1 else "neutral")
+            top = max(headline_details, key=lambda h: abs(h["compound_score"]))
+            reasoning.append(
+                f"[News Sentiment] {len(news_scores)} recent headlines analyzed (VADER), "
+                f"average compound score {news_score:.2f} ({sentiment_direction}). "
+                f"Most impactful: \"{top['title']}\" ({top['publisher']}, score {top['compound_score']:.2f})."
+            )
+            avg_sentiment = np.mean([vol_sentiment, mom_sentiment, news_score * 2])
+        else:
+            sentiment_direction = "no_data"
+            reasoning.append("[News Sentiment] No recent headlines available from the news provider this cycle — "
+                              "falling back to volume/momentum signals only.")
+            avg_sentiment = np.mean([vol_sentiment, mom_sentiment])
 
         if avg_sentiment >= 1.0:
             decision = "BUY"
@@ -197,6 +213,8 @@ class SentimentAgent:
 
         sentiment_score = round(np.clip((avg_sentiment + 2) / 4 * 100, 5, 95), 1)
         confidence = round(min(90, abs(avg_sentiment) * 25 + 45), 1)
+        if not has_news:
+            confidence = round(confidence * 0.8, 1)  # less confident without a real news signal
 
         return {
             "agent": "Sentiment",
@@ -206,8 +224,11 @@ class SentimentAgent:
             "volume_ratio": round(vol_ratio, 3),
             "momentum_10d": round(momentum * 100, 2),
             "news_sentiment": round(news_score, 3),
+            "news_data_available": has_news,
+            "headlines_analyzed": headline_details,
             "reasoning": reasoning,
-            "summary": f"Market sentiment analysis returns a score of {sentiment_score}/100 ({sentiment_direction}). Volume patterns and momentum suggest {decision} conditions."
+            "summary": f"Market sentiment analysis returns a score of {sentiment_score}/100 ({sentiment_direction}). "
+                       f"{'Real news headlines and ' if has_news else ''}Volume/momentum patterns suggest {decision} conditions."
         }
 
 
@@ -308,11 +329,12 @@ class MPFCoTOrchestrator:
         self.sentiment = SentimentAgent()
         self.volatility = VolatilityAgent()
 
-    async def run(self, features_df: pd.DataFrame, raw_df: pd.DataFrame, ticker: str) -> dict:
+    async def run(self, features_df: pd.DataFrame, raw_df: pd.DataFrame, ticker: str,
+                   news_headlines: Optional[list] = None) -> dict:
         """Run all agents concurrently"""
         t_result, s_result, v_result = await asyncio.gather(
             asyncio.to_thread(self.technical.analyze, features_df),
-            asyncio.to_thread(self.sentiment.analyze, features_df),
+            asyncio.to_thread(self.sentiment.analyze, features_df, news_headlines),
             asyncio.to_thread(self.volatility.analyze, features_df)
         )
 
