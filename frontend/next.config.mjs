@@ -1,20 +1,19 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {
+export default {
+  output: 'standalone',
+  poweredByHeader: false,
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   async headers() {
     return [
       {
-        source: '/api/:path*',
+        source: '/:path*',
         headers: [
-          { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET,OPTIONS' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         ],
       },
     ];
   },
-  // Allow Yahoo Finance as external data source
-  experimental: {
-    serverComponentsExternalPackages: [],
-  },
 };
-
-export default nextConfig;

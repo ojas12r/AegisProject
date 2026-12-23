@@ -1,29 +1,19 @@
-import type { Metadata } from "next";
-import "./globals.css";
+import type { Metadata } from 'next';
+import '@fontsource-variable/instrument-sans/wght.css';
+import './globals.css';
 
 export const metadata: Metadata = {
-  title: "AlgoTrading AI — Quantitative Intelligence Platform",
-  description: "Production-grade ML + Multi-Agent algorithmic trading system",
+  title: {
+    default: 'Aegis: five models vote on a stock, and you see every vote',
+    template: '%s | Aegis',
+  },
+  description:
+    'Five independent models and agents weigh in on a stock. Aegis shows who said what, how much it counted, and how the method did on data it had never seen.',
 };
-
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@400;600;700;800&family=DM+Sans:wght@300;400;500&display=swap"
-          rel="stylesheet"
-        />
-      </head>
-      <body className="font-body bg-bg text-text antialiased">
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

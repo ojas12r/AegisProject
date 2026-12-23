@@ -1,201 +1,327 @@
-'use client';
+import Link from 'next/link';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { Lines } from '@/components/Charts';
+import { Copy } from '@/components/Copy';
+import { Cutoff, Drivers, Stops, type Stop } from '@/components/Figures';
+import { Verdicts, type Example } from '@/components/Verdicts';
+import {
+  signed,
+  VERDICT,
+  type Decision,
+  type ReplayDay,
+  type Stretch,
+  type WalkForward,
+} from '@/lib/api';
+import './landing.css';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { api, DecisionResponse, MarketDataPoint, BacktestResponse } from '@/lib/api';
-import { Header } from '@/components/Header';
-import { StatsBar } from '@/components/StatsBar';
-import { PriceChart } from '@/components/PriceChart';
-import { DecisionCard } from '@/components/DecisionCard';
-import { PredictionsPanel } from '@/components/PredictionsPanel';
-import { ReasoningPanel } from '@/components/ReasoningPanel';
-import { MarketRegime } from '@/components/MarketRegime';
-import { BacktestPanel } from '@/components/BacktestPanel';
-import { ErrorBanner, BackendOffline, FullPageLoader } from '@/components/StateComponents';
+const CODE = 'https://github.com/ojas12r/AegisProject';
+const LATER = 5; // sessions
+const COUNT = 'no one two three four five six seven eight nine ten'.split(' ');
 
-const DEFAULT_TICKER = 'AAPL';
-const DEFAULT_PERIOD = '1y';
+const load = async <T,>(name: string): Promise<T> =>
+  JSON.parse(await readFile(path.join(process.cwd(), 'public/demo', name + '.json'), 'utf8'));
 
-export default function TradingDashboard() {
-  const [ticker, setTicker] = useState(DEFAULT_TICKER);
-  const [period, setPeriod] = useState(DEFAULT_PERIOD);
+const VOTES = [
+  ['Technical', 30, 'Momentum, trend and how stretched the price is'],
+  ['XGBoost', 25, 'Sixteen inputs, with the push from each one shown'],
+  ['LSTM', 15, 'The order of recent daily returns'],
+  ['News', 15, 'Recent headlines. With none to read, it does not vote'],
+  ['Volatility', 15, 'How rough the market is. It can stop a trade'],
+] as const;
 
-  const [decision, setDecision] = useState<DecisionResponse | null>(null);
-  const [marketData, setMarketData] = useState<MarketDataPoint[]>([]);
-  const [backtest, setBacktest] = useState<BacktestResponse | null>(null);
+const FIXED = [
+  ['Signals were matched to prices from the wrong dates', 'Reported −17.9%', 'Reported −2.9%'],
+  [
+    'The newest five trading days were dropped',
+    'Signals a week old',
+    'Signals from the last close',
+  ],
+  ['A model without data still voted', '“Buy, 60%”', 'It does not vote'],
+  [
+    'The LSTM could only say sell on a rising stock',
+    'It learned prices',
+    'It learns daily returns',
+  ],
+];
 
-  const [loadingDecision, setLoadingDecision] = useState(false);
-  const [loadingMarket, setLoadingMarket] = useState(false);
-  const [loadingBacktest, setLoadingBacktest] = useState(false);
-  const [initializing, setInitializing] = useState(true);
-  const [backendOnline, setBackendOnline] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+const STACK = [
+  ['Models', 'XGBoost with SHAP values, an LSTM written in NumPy'],
+  ['Server', 'Python, FastAPI, pandas'],
+  ['Interface', 'Next.js, TypeScript'],
+  ['Checks', '27 backend tests, run on every push by GitHub Actions'],
+];
 
-  const abortRef = useRef<AbortController | null>(null);
+const QUESTIONS = [
+  [
+    'Is this investment advice?',
+    'No. Aegis is a research project. It lost to buying and holding the index in its own test.',
+  ],
+  [
+    'Which stocks can it weigh?',
+    'On your computer, any symbol on Yahoo Finance. The demo on this site replays recorded days of the Nifty 50.',
+  ],
+  [
+    'Does it place trades?',
+    'No. It gives a verdict, a position size, a stop and a target. You decide what to do with them.',
+  ],
+  [
+    'How were the vote weights chosen?',
+    'By hand. Learning them from data is the next thing to try, with the same unseen-data test.',
+  ],
+];
 
-  const fetchMarketData = useCallback(async (t: string, p: string) => {
-    setLoadingMarket(true);
-    try {
-      const res = await api.getMarketData(t, p);
-      setMarketData(res.data);
-    } catch (e) {
-      // silently fail - price chart not critical
-    } finally {
-      setLoadingMarket(false);
-    }
-  }, []);
+/** The index change, in percent, over the next five sessions. */
+const next = (days: ReplayDay[], i: number) => (days[i + LATER].price / days[i].price - 1) * 100;
 
-  const fetchDecision = useCallback(async (t: string, p: string) => {
-    setLoadingDecision(true);
-    setError(null);
-    try {
-      const res = await api.getDecision(t, p);
-      setDecision(res);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Failed to fetch decision';
-      setError(msg);
-    } finally {
-      setLoadingDecision(false);
-    }
-  }, []);
+function example(days: ReplayDay[], date: string, label: string): Example {
+  const i = days.findIndex((d) => d.date === date);
+  return { label, day: days[i], later: next(days, i) };
+}
 
-  const fetchBacktest = useCallback(async (t: string) => {
-    setLoadingBacktest(true);
-    try {
-      const res = await api.getBacktest(t, '2y', 100000);
-      setBacktest(res);
-    } catch {
-      // non-critical
-    } finally {
-      setLoadingBacktest(false);
-    }
-  }, []);
+export default async function Home() {
+  const [replay, full, proof] = await Promise.all([
+    load<Record<Stretch, ReplayDay[]>>('replay'),
+    load<Decision[]>('days-recent'),
+    load<WalkForward>('walk-forward'),
+  ]);
+  const { recent, covid } = replay;
+  const { model, num_folds, mean_accuracy, mean_base_rate } = proof.aggregate!;
 
-  const runAnalysis = useCallback(async (t: string, p: string) => {
-    await Promise.all([
-      fetchMarketData(t, p),
-      fetchDecision(t, p),
-    ]);
-  }, [fetchMarketData, fetchDecision]);
-
-  // Initial load
-  useEffect(() => {
-    const init = async () => {
-      // Check backend health
-      try {
-        await api.health();
-        setBackendOnline(true);
-      } catch {
-        setBackendOnline(false);
-        setInitializing(false);
-        return;
-      }
-
-      await runAnalysis(DEFAULT_TICKER, DEFAULT_PERIOD);
-      setInitializing(false);
-    };
-    init();
-  }, []);  // eslint-disable-line
-
-  const handleTickerChange = (t: string) => {
-    setTicker(t);
-  };
-
-  const handlePeriodChange = (p: string) => {
-    setPeriod(p);
-  };
-
-  const handleAnalyze = useCallback(() => {
-    setDecision(null);
-    setMarketData([]);
-    setBacktest(null);
-    runAnalysis(ticker, period);
-  }, [ticker, period, runAnalysis]);
-
-  const handleRunBacktest = useCallback(() => {
-    fetchBacktest(ticker);
-  }, [ticker, fetchBacktest]);
-
-  if (!backendOnline) return <BackendOffline />;
+  const examples = [
+    example(recent, '2023-04-24', 'Buy day'),
+    example(recent, '2023-02-28', 'Sell day'),
+    example(recent, '2023-07-03', 'Hold day'),
+    example(covid, '2020-03-16', 'Stopped trade'),
+  ];
+  const stops: Stop[] = covid.flatMap((d, i) => {
+    if (!d.vetoed) return [];
+    const later = next(covid, i);
+    const wanted = d.balance > 0 ? 'BUY' : 'SELL';
+    return [{ date: d.date, wanted, later, right: wanted === 'BUY' ? later < 0 : later > 0 }];
+  });
+  const saved = stops.filter((s) => s.right).length;
+  const cut = recent.findIndex((d) => d.date === '2023-02-23');
 
   return (
-    <div className="min-h-screen bg-bg grid-bg">
-      <Header
-        ticker={ticker}
-        onTickerChange={handleTickerChange}
-        onAnalyze={handleAnalyze}
-        isLoading={loadingDecision}
-        period={period}
-        onPeriodChange={handlePeriodChange}
-      />
-
-      <StatsBar
-        marketData={marketData}
-        decision={decision}
-        ticker={ticker}
-      />
-
-      <main className="max-w-screen-2xl mx-auto px-6 py-6">
-        {initializing ? (
-          <FullPageLoader ticker={ticker} />
-        ) : (
-          <>
-            {error && (
-              <div className="mb-4">
-                <ErrorBanner message={error} onRetry={handleAnalyze} />
-              </div>
-            )}
-
-            {/* ── Layout grid ── */}
-            <div className="grid grid-cols-12 gap-4">
-
-              {/* Left col: Price chart + Reasoning */}
-              <div className="col-span-12 xl:col-span-8 space-y-4">
-                <PriceChart
-                  data={marketData}
-                  ticker={ticker}
-                  isLoading={loadingMarket}
-                />
-                <ReasoningPanel
-                  data={decision}
-                  isLoading={loadingDecision}
-                />
-                <BacktestPanel
-                  data={backtest}
-                  isLoading={loadingBacktest}
-                  onRun={handleRunBacktest}
-                />
-              </div>
-
-              {/* Right col: Decision + Predictions + Regime */}
-              <div className="col-span-12 xl:col-span-4 space-y-4">
-                <DecisionCard
-                  data={decision}
-                  isLoading={loadingDecision}
-                />
-                <PredictionsPanel
-                  data={decision}
-                  isLoading={loadingDecision}
-                />
-                <MarketRegime
-                  marketData={marketData}
-                  decision={decision}
-                  isLoading={loadingMarket || loadingDecision}
-                />
-              </div>
+    <>
+      <div className="hero">
+        <header className="page nav">
+          <span className="brand">Aegis</span>
+          <nav>
+            <a href="#how">How it works</a>
+            <a href="#results">Results</a>
+            <a href="#run">Run it</a>
+            <a href={CODE}>GitHub</a>
+          </nav>
+          <Link href="/desk" className="button white">
+            Open the demo
+          </Link>
+        </header>
+        <div className="page pitch">
+          <h1>
+            <span>Five models vote on a stock.</span> <span>You see every vote.</span>
+          </h1>
+          <div>
+            <p>
+              Aegis weighs the votes into one verdict: buy, hold or sell. You can check the reason
+              behind each vote, on any past day.
+            </p>
+            <div>
+              <Link href="/desk" className="button white">
+                Open the demo
+              </Link>
+              <a href={CODE} className="button line">
+                View the code
+              </a>
             </div>
+          </div>
+        </div>
+      </div>
+      <div className="page lift">
+        <Verdicts examples={examples} />
+      </div>
 
-            {/* Footer */}
-            <div className="mt-8 pt-6 border-t border-border/50 flex items-center justify-between">
-              <div className="font-mono text-[10px] text-muted">
-                ALGOTRADER AI v1.0 · ML: XGBoost + LSTM · Agents: Technical, Sentiment, Volatility · Data: Yahoo Finance
-              </div>
-              <div className="font-mono text-[10px] text-muted">
-                ⚠ For educational purposes only. Not financial advice.
-              </div>
+      <main className="landing">
+        <section className="page" id="how">
+          <h2>What goes into a verdict</h2>
+          <ul className="weights">
+            {VOTES.map(([name, share, text]) => (
+              <li key={name} style={{ flexGrow: share }}>
+                <b>{share}%</b>
+                <span>{name}</span>
+                <p>{text}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="page pair">
+          <div>
+            <h2>Every vote gives its reason</h2>
+            <p>
+              On this day XGBoost voted buy. The bars show which inputs pushed it there, and which
+              ones argued against it.
+            </p>
+          </div>
+          <Drivers d={full.find((d) => d.as_of === '2023-04-24')!} />
+        </section>
+
+        <section className="tint">
+          <div className="page">
+            <div className="intro">
+              <h2>Go back to any day</h2>
+              <p>
+                Aegis hides every later price, trains its models again and gives the verdict it
+                would have given that evening. A test deletes the later prices to prove that the
+                answer stays the same.
+              </p>
             </div>
-          </>
-        )}
+            <Cutoff points={recent} at={cut} call={VERDICT[recent[cut].call]} />
+          </div>
+        </section>
+
+        <section className="page pair flip">
+          <div>
+            <h2>In a panic, it stops trading</h2>
+            <p>
+              When volatility turns extreme, Aegis blocks new trades. In the 2020 crash it stopped{' '}
+              {COUNT[stops.length]}. That was right {COUNT[saved]} times. The other{' '}
+              {COUNT[stops.length - saved]} times it missed a rise.
+            </p>
+          </div>
+          <Stops stops={stops} />
+        </section>
+
+        <section className="page" id="results">
+          <div className="intro">
+            <h2>Smaller falls, smaller gains</h2>
+            <p>
+              The model learned from two years, traded the next quarter without having seen it, then
+              moved on. This is the result of {num_folds} quarters on the Nifty 50, after costs.
+            </p>
+          </div>
+          <Lines
+            dates={proof.equity_curve.map((p) => p.date)}
+            unit="growth"
+            height={400}
+            series={[
+              {
+                name: 'Buy and hold',
+                color: '#6b7594',
+                values: proof.equity_curve.map((p) => p.benchmark),
+              },
+              { name: 'Aegis', color: '#1d3fd8', values: proof.equity_curve.map((p) => p.model) },
+            ]}
+          />
+          <div className="ledger">
+            <div>
+              <h3>What it has achieved</h3>
+              <ul>
+                <li>
+                  <b>{signed(model.total_return, 0)}</b> after costs, on data it had never seen
+                </li>
+                <li>
+                  <b>{signed(model.max_drawdown, 0)}</b> at its worst, against{' '}
+                  {signed(model.buy_hold_max_drawdown, 0)} for the index
+                </li>
+                <li>
+                  <b>360</b> past days weighed again, with no later price used
+                </li>
+              </ul>
+            </div>
+            <div>
+              <h3>What it has not achieved</h3>
+              <ul>
+                <li>
+                  <b>{signed(model.buy_hold_return, 0)}</b> is what buying and holding made. Aegis
+                  did not match it
+                </li>
+                <li>
+                  <b>{mean_accuracy}%</b> of directions called right. Always guessing the more
+                  common one scores {mean_base_rate}%
+                </li>
+                <li>
+                  <b>1</b> index tested so far. Single stocks come next
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section className="page">
+          <div className="intro">
+            <h2>Mistakes found and fixed</h2>
+            <p>The first version looked finished and gave wrong answers. This is what changed.</p>
+          </div>
+          <table className="fixes">
+            <thead>
+              <tr>
+                <th>Problem</th>
+                <th>Before</th>
+                <th>Now</th>
+              </tr>
+            </thead>
+            <tbody>
+              {FIXED.map(([problem, before, now]) => (
+                <tr key={problem}>
+                  <td>{problem}</td>
+                  <td data-label="Before">{before}</td>
+                  <td data-label="Now">{now}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        <section className="tint" id="run">
+          <div className="page pair">
+            <div>
+              <h2>Run it on your computer</h2>
+              <p>One command starts the server and the interface. The sample needs no account.</p>
+              <div className="command">
+                <code>python start.py --sample</code>
+                <Copy text="python start.py --sample" />
+              </div>
+              <p className="small">Needs Python 3.12 and Node.js 20, or newer.</p>
+            </div>
+            <dl className="stack">
+              {STACK.map(([part, text]) => (
+                <div key={part}>
+                  <dt>{part}</dt>
+                  <dd>{text}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </section>
+
+        <section className="page questions">
+          <h2>Questions</h2>
+          <div>
+            {QUESTIONS.map(([question, answer]) => (
+              <details key={question}>
+                <summary>{question}</summary>
+                <p>{answer}</p>
+              </details>
+            ))}
+          </div>
+        </section>
       </main>
-    </div>
+
+      <footer className="close">
+        <div className="page">
+          <h2>Pick a day and check the verdict</h2>
+          <Link href="/desk" className="button white">
+            Open the demo
+          </Link>
+          <p>
+            <span>Built by Ojas Raghav</span>
+            <a href={CODE}>GitHub</a>
+            <span>For research, not investment advice</span>
+          </p>
+        </div>
+      </footer>
+    </>
   );
 }

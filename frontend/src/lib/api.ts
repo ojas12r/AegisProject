@@ -1,151 +1,216 @@
-/**
- * API Client - Handles all backend communication
- */
-
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-
-export interface PredictResponse {
+export type Call = 'BUY' | 'SELL' | 'HOLD';
+export type Voice = {
+  name: string;
+  weight: number;
+  effective_weight: number;
+  stance: number;
+  pull: number;
+  abstained: boolean;
+  says: Call | 'ABSTAIN';
+};
+export type Decision = {
   ticker: string;
+  as_of: string;
+  price: number;
+  change_pct: number;
+  decision: {
+    decision: Call;
+    score: number;
+    balance: number;
+    agreement: number;
+    conviction: number;
+    voices: Voice[];
+    dissent: string[];
+    vetoed_by_volatility: boolean;
+    regime: string;
+  };
   predictions: {
     xgboost: {
-      return_prediction: number;
-      direction: string;
-      direction_confidence: number;
-      model: string;
+      available: boolean;
+      probability_up?: number;
+      reason?: string;
+      drivers?: { feature: string; value: number; push: number }[];
     };
-    lstm: {
-      predicted_price: number;
-      current_price: number;
-      price_change_pct: number;
-      forecast_5d: number[];
-      direction: string;
-      model: string;
-    };
-    feature_importance: Array<{ feature: string; importance: number }>;
+    lstm: { available: boolean; change_5d_pct?: number; forecast_5d?: number[]; reason?: string };
   };
-  status: string;
-}
-
-export interface AgentResult {
-  agent: string;
-  decision: string;
-  confidence: number;
-  reasoning: string[];
-  summary: string;
-  [key: string]: unknown;
-}
-
-export interface AnalyzeResponse {
-  ticker: string;
-  analysis: {
-    technical: AgentResult & {
-      signal_score: number;
-      strength: string;
-      indicators: Record<string, number>;
-    };
-    sentiment: AgentResult & {
-      sentiment_score: number;
-      volume_ratio: number;
-      momentum_10d: number;
-      news_sentiment: number;
-    };
-    volatility: AgentResult & {
-      regime: string;
-      regime_label: string;
-      regime_color: string;
-      vol_trend: string;
-      risk_recommendation: string;
-      metrics: Record<string, number>;
-    };
+  analysis: Record<
+    'technical' | 'sentiment' | 'volatility',
+    {
+      reasoning: string[];
+      headlines_analyzed?: {
+        title: string;
+        publisher: string;
+        link: string | null;
+        compound_score: number;
+      }[];
+    }
+  >;
+  risk_plan: {
+    tradeable: boolean;
+    reason: string | null;
+    shares: number;
+    position_value: number;
+    position_pct_of_equity: number;
+    entry_price: number | null;
+    stop_loss_price: number | null;
+    take_profit_price: number | null;
+    risk_amount: number;
+    risk_reward_ratio: number | null;
   };
-  status: string;
-}
-
-export interface DecisionResponse {
-  ticker: string;
-  decision: {
-    decision: string;
-    confidence: number;
-    weighted_score: number;
-    signal_breakdown: Record<string, { score: number; weight: number; weighted: number }>;
-    cot_reasoning: string[];
-    regime: string;
-    risk_level: string;
+};
+export type Metrics = {
+  total_return: number;
+  buy_hold_return: number;
+  sharpe_ratio: number;
+  max_drawdown: number;
+  buy_hold_max_drawdown: number;
+  cagr: number;
+  win_rate?: number;
+  exposure_pct?: number;
+  cost_drag_pct?: number;
+};
+export type Backtest = {
+  metrics: Metrics;
+  equity_curve: { date: string; strategy: number; benchmark: number }[];
+  trades: { side: string; from: string; to: string; days: number; return_pct: number }[];
+  total_trades: number;
+};
+export type WalkForward = {
+  note?: string;
+  folds: {
+    fold: number;
+    start: string;
+    end: string;
+    accuracy: number;
+    base_rate: number;
+    model_return: number;
+    benchmark_return: number;
+  }[];
+  aggregate: null | {
+    num_folds: number;
+    folds_beating_buy_hold: number;
+    mean_accuracy: number;
+    mean_base_rate: number;
+    model: Metrics;
+    rule: Metrics;
   };
-  predictions: PredictResponse['predictions'];
-  analysis: AnalyzeResponse['analysis'];
-  status: string;
-}
-
-export interface MarketDataPoint {
+  equity_curve: { date: string; model: number; rule: number; benchmark: number }[];
+};
+export type Bar = {
   Date: string;
   Open: number;
   High: number;
   Low: number;
   Close: number;
   Volume: number;
-  RSI: number;
-  MACD: number;
-  MACD_Signal: number;
-  BB_Upper: number;
-  BB_Lower: number;
   EMA_21: number;
-  EMA_50: number;
-  [key: string]: unknown;
-}
-
-export interface BacktestResponse {
+  SMA_200: number;
+  RSI: number;
+};
+export type Period = '6mo' | '1y' | '2y' | '5y';
+export type ScanRow = {
   ticker: string;
-  backtest: {
-    metrics: {
-      total_return: number;
-      buy_hold_return: number;
-      sharpe_ratio: number;
-      sortino_ratio: number;
-      calmar_ratio: number;
-      max_drawdown: number;
-      win_rate: number;
-      final_capital: number;
-      initial_capital: number;
-      alpha: number;
-    };
-    equity_curve: Array<{ date: string; equity: number; price: number; signal: number }>;
-    total_trades: number;
-  };
-  status: string;
+  price?: number;
+  score?: number;
+  decision?: Call;
+  agreement?: number;
+  month_pct?: number;
+  error?: string;
+};
+
+export type Stretch = 'recent' | 'covid';
+/** One recorded day, cut down to what the home page shows. Made by scripts/record_replay.py. */
+export type ReplayDay = {
+  date: string;
+  price: number;
+  call: Call;
+  balance: number;
+  vetoed: boolean;
+  extreme: boolean;
+  voices: Record<string, [stance: number, weight: number]>;
+  technical: string[];
+  odds?: number;
+  drivers: string[];
+  forecast?: number;
+  volatility: string;
+};
+export const STRETCHES: Record<Stretch, string> = {
+  recent: 'Jul 2022 to Jul 2023',
+  covid: 'Covid crash, 2020',
+};
+/** The weighted sum has to pass this before the panel acts. Same value as Panel.ACT in the backend. */
+export const ACT = 0.25;
+export const PERIOD_DAYS: Record<Period, number> = { '6mo': 183, '1y': 365, '2y': 730, '5y': 1826 };
+
+const BASE = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '');
+/** With no backend configured the app replays real responses recorded on bundled Nifty 50 data. */
+export const DEMO = !BASE;
+
+async function read<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(90_000) });
+  } catch {
+    throw new Error('The Aegis server did not answer. Check that it is running, then try again.');
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok)
+    throw new Error(
+      typeof body?.detail === 'string'
+        ? body.detail
+        : `The server returned an error (${res.status}).`,
+    );
+  return body as T;
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
+const post = <T>(path: string, body: object) =>
+  read<T>(BASE + path, {
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    ...options,
+    body: JSON.stringify(body),
   });
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Unknown error' }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
-  }
-
-  return res.json();
-}
+const demo = <T>(name: string) => read<T>(`/demo/${name}.json`);
 
 export const api = {
-  getDecision: (ticker: string, period = '1y') =>
-    request<DecisionResponse>('/decision', {
-      method: 'POST',
-      body: JSON.stringify({ ticker, period }),
-    }),
-
-  getMarketData: (ticker: string, period = '1y') =>
-    request<{ ticker: string; data: MarketDataPoint[]; status: string }>(
-      `/market-data/${ticker}?period=${period}`
+  /** `asOf` weighs the stock as it stood at the close of that day. Empty means today. */
+  decision: (ticker: string, equity: number, asOf: string) =>
+    post<Decision>('/decision', { ticker, equity, as_of: asOf || null }),
+  /** Every recorded day of one stretch, for the demo. */
+  days: (stretch: Stretch) => demo<Decision[]>(`days-${stretch}`),
+  bars: async (ticker: string, period: Period, asOf: string) =>
+    (DEMO
+      ? demo<{ data: Bar[] }>('market-5y')
+      : read<{ data: Bar[] }>(
+          `${BASE}/market-data/${encodeURIComponent(ticker)}?period=${period}${asOf && `&as_of=${asOf}`}`,
+        )
+    ).then((r) => r.data),
+  backtest: (ticker: string, period: Period) =>
+    DEMO ? demo<Backtest>(`backtest-${period}`) : post<Backtest>('/backtest', { ticker, period }),
+  walkForward: (ticker: string) =>
+    DEMO ? demo<WalkForward>('walk-forward') : post<WalkForward>('/walk-forward', { ticker }),
+  scan: (tickers: string[]) =>
+    read<{ rows: ScanRow[] }>(`${BASE}/scan?tickers=${encodeURIComponent(tickers.join(','))}`).then(
+      (r) => r.rows,
     ),
-
-  getBacktest: (ticker: string, period = '2y', initial_capital = 100000) =>
-    request<BacktestResponse>('/backtest', {
-      method: 'POST',
-      body: JSON.stringify({ ticker, period, initial_capital }),
-    }),
-
-  health: () => request<{ status: string }>('/health'),
 };
+
+export const NAMES: Record<string, string> = {
+  technical: 'Technical',
+  xgboost: 'XGBoost',
+  lstm: 'LSTM',
+  sentiment: 'News',
+  volatility: 'Volatility',
+};
+export const VERDICT: Record<Call, string> = { BUY: 'Buy', SELL: 'Sell', HOLD: 'Hold' };
+export const signed = (n: number, digits = 1) => {
+  const t = Math.abs(n).toFixed(digits);
+  return `${+t === 0 ? '' : n > 0 ? '+' : '−'}${t}%`;
+};
+export const money = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+export const day = (iso: string) =>
+  new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
