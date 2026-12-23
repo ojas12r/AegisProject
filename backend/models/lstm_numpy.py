@@ -11,8 +11,9 @@ Kept dependency-free (no PyTorch/TensorFlow) on purpose, consistent with
 the project's original goal of a lightweight production deployment.
 """
 
-import numpy as np
 import logging
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class NumpyLSTM:
         model = NumpyLSTM(input_size=1, hidden_size=32)
         model.fit(X, y)          # X: (N, T, input_size), y: (N,)
         model.predict(X)         # -> (N,)
-        h = model.forward_hidden(x_seq)  # last hidden state for a single (T, input_size) sequence
+        model.predict_one(x_seq) # -> float for a single (T, input_size) sequence
     """
 
     def __init__(
@@ -68,7 +69,7 @@ class NumpyLSTM:
         self.Wz = self.rng.uniform(-scale, scale, size=(4 * H, z_dim)).astype(np.float64)
         self.bz = np.zeros(4 * H, dtype=np.float64)
         # Forget gate bias initialized to 1.0 (standard trick, helps early training)
-        self.bz[H:2 * H] = 1.0
+        self.bz[H : 2 * H] = 1.0
 
         # Output dense layer: hidden_state -> scalar prediction
         self.Wy = self.rng.uniform(-scale, scale, size=(1, H)).astype(np.float64)
@@ -83,91 +84,52 @@ class NumpyLSTM:
         self._t = 0
 
     # ------------------------------------------------------------------ #
-    # Forward pass for one sample sequence (T, D) -> caches all gate values
+    # Forward pass for a batch (N, T, D) -> caches all gate values
     # ------------------------------------------------------------------ #
-    def _forward_sample(self, x_seq: np.ndarray):
-        T = x_seq.shape[0]
+    def _forward(self, X: np.ndarray):
+        N, T, _ = X.shape
         H = self.hidden_size
-        h_prev = np.zeros(H)
-        c_prev = np.zeros(H)
-
-        cache = {
-            "z": [], "i": [], "f": [], "o": [], "g": [], "c": [c_prev], "h": [h_prev]
-        }
-
+        h, c = np.zeros((N, H)), np.zeros((N, H))
+        steps = []
         for t in range(T):
-            x_t = x_seq[t]
-            z = np.concatenate([h_prev, x_t])
-            gates = self.Wz @ z + self.bz
-            i_t = _sigmoid(gates[0:H])
-            f_t = _sigmoid(gates[H:2 * H])
-            o_t = _sigmoid(gates[2 * H:3 * H])
-            g_t = np.tanh(gates[3 * H:4 * H])
-
-            c_t = f_t * c_prev + i_t * g_t
-            h_t = o_t * np.tanh(c_t)
-
-            cache["z"].append(z)
-            cache["i"].append(i_t)
-            cache["f"].append(f_t)
-            cache["o"].append(o_t)
-            cache["g"].append(g_t)
-            cache["c"].append(c_t)
-            cache["h"].append(h_t)
-
-            h_prev, c_prev = h_t, c_t
-
-        y_pred = float((self.Wy @ h_prev + self.by)[0])
-        return y_pred, cache
+            z = np.concatenate([h, X[:, t]], axis=1)
+            gates = z @ self.Wz.T + self.bz
+            i, f, o = np.split(_sigmoid(gates[:, : 3 * H]), 3, axis=1)
+            g = np.tanh(gates[:, 3 * H :])
+            c_prev, c = c, f * c + i * g
+            tanh_c = np.tanh(c)
+            h = o * tanh_c
+            steps.append((z, i, f, o, g, c_prev, tanh_c))
+        return h @ self.Wy[0] + self.by[0], h, steps
 
     # ------------------------------------------------------------------ #
-    # Backward pass (BPTT) for one sample -> gradients dict
+    # Backward pass (BPTT) for a batch -> gradients summed over samples
     # ------------------------------------------------------------------ #
-    def _backward_sample(self, cache: dict, dy: float):
-        H = self.hidden_size
-        T = len(cache["i"])
-
-        dWz = np.zeros_like(self.Wz)
-        dbz = np.zeros_like(self.bz)
-        dWy = dy * cache["h"][T]  # dL/dWy = dy * h_T
-        dWy = dWy.reshape(1, H)
-        dby = np.array([dy])
-
-        dh_next = (self.Wy.flatten() * dy)  # gradient flowing into h_T from output layer
-        dc_next = np.zeros(H)
-
-        for t in reversed(range(T)):
-            h_t, c_t, c_prev = cache["h"][t + 1], cache["c"][t + 1], cache["c"][t]
-            i_t, f_t, o_t, g_t = cache["i"][t], cache["f"][t], cache["o"][t], cache["g"][t]
-            z_t = cache["z"][t]
-
-            dh = dh_next
-            tanh_c = np.tanh(c_t)
-            do = dh * tanh_c
-            dc = dc_next + dh * o_t * (1 - tanh_c ** 2)
-
-            df = dc * c_prev
-            di = dc * g_t
-            dg = dc * i_t
-            dc_prev = dc * f_t
-
-            dsi = di * i_t * (1 - i_t)
-            dsf = df * f_t * (1 - f_t)
-            dso = do * o_t * (1 - o_t)
-            dsg = dg * (1 - g_t ** 2)
-
-            dgates = np.concatenate([dsi, dsf, dso, dsg])  # (4H,)
-
-            dWz += np.outer(dgates, z_t)
-            dbz += dgates
-
-            dz = self.Wz.T @ dgates
-            dh_prev = dz[:H]
-
-            dh_next = dh_prev
-            dc_next = dc_prev
-
-        return {"Wz": dWz, "bz": dbz, "Wy": dWy, "by": dby}
+    def _backward(self, h: np.ndarray, steps: list, dy: np.ndarray):
+        grads = {
+            "Wz": np.zeros_like(self.Wz),
+            "bz": np.zeros_like(self.bz),
+            "Wy": (dy @ h)[None, :],
+            "by": np.array([dy.sum()]),
+        }
+        dh = dy[:, None] * self.Wy  # gradient flowing into h_T from the output layer
+        dc = np.zeros_like(h)
+        for z, i, f, o, g, c_prev, tanh_c in reversed(steps):
+            dc = dc + dh * o * (1 - tanh_c**2)
+            dgates = np.concatenate(
+                [
+                    dc * g * i * (1 - i),
+                    dc * c_prev * f * (1 - f),
+                    dh * tanh_c * o * (1 - o),
+                    dc * i * (1 - g**2),
+                ],
+                axis=1,
+            )
+            grads["Wz"] += dgates.T @ z
+            grads["bz"] += dgates.sum(axis=0)
+            dh = (dgates @ self.Wz)[:, : self.hidden_size]
+            dc = dc * f
+        return grads
 
     # ------------------------------------------------------------------ #
     # Adam update
@@ -183,9 +145,9 @@ class NumpyLSTM:
                 g = g * (self.grad_clip / (norm + 1e-8))
 
             self._m[name] = beta1 * self._m[name] + (1 - beta1) * g
-            self._v[name] = beta2 * self._v[name] + (1 - beta2) * (g ** 2)
-            m_hat = self._m[name] / (1 - beta1 ** self._t)
-            v_hat = self._v[name] / (1 - beta2 ** self._t)
+            self._v[name] = beta2 * self._v[name] + (1 - beta2) * (g**2)
+            m_hat = self._m[name] / (1 - beta1**self._t)
+            v_hat = self._v[name] / (1 - beta2**self._t)
             setattr(self, name, param - self.lr * m_hat / (np.sqrt(v_hat) + eps))
 
     # ------------------------------------------------------------------ #
@@ -205,31 +167,14 @@ class NumpyLSTM:
         for epoch in range(self.epochs):
             self.rng.shuffle(idx)
             epoch_loss = 0.0
-            n_batches = 0
 
             for start in range(0, n, self.batch_size):
-                batch_idx = idx[start:start + self.batch_size]
-                batch_grads = None
-                batch_loss = 0.0
-
-                for j in batch_idx:
-                    x_seq = X[j]
-                    y_true = y[j]
-                    y_pred, cache = self._forward_sample(x_seq)
-                    err = y_pred - y_true
-                    batch_loss += err ** 2
-                    dy = 2 * err / len(batch_idx)  # MSE gradient, averaged over batch
-
-                    grads = self._backward_sample(cache, dy)
-                    if batch_grads is None:
-                        batch_grads = grads
-                    else:
-                        for k in grads:
-                            batch_grads[k] += grads[k]
-
-                self._adam_step(batch_grads)
-                epoch_loss += batch_loss
-                n_batches += 1
+                batch_idx = idx[start : start + self.batch_size]
+                y_pred, h, steps = self._forward(X[batch_idx])
+                err = y_pred - y[batch_idx]
+                epoch_loss += float(err @ err)
+                # MSE gradient, averaged over the batch
+                self._adam_step(self._backward(h, steps, 2 * err / len(batch_idx)))
 
             epoch_loss /= n
             self.train_loss_history.append(float(epoch_loss))
@@ -246,7 +191,9 @@ class NumpyLSTM:
                 else:
                     epochs_no_improve += 1
                     if epochs_no_improve >= self.patience:
-                        logger.info(f"LSTM early stopping at epoch {epoch+1} (best val_loss={best_val:.6f})")
+                        logger.info(
+                            f"LSTM early stopping at epoch {epoch + 1} (best val_loss={best_val:.6f})"
+                        )
                         break
 
         if best_weights is not None:
@@ -255,15 +202,10 @@ class NumpyLSTM:
         return self
 
     def predict(self, X: np.ndarray) -> np.ndarray:
-        preds = np.zeros(len(X))
-        for j in range(len(X)):
-            y_pred, _ = self._forward_sample(X[j])
-            preds[j] = y_pred
-        return preds
+        return self._forward(X)[0]
 
     def predict_one(self, x_seq: np.ndarray) -> float:
-        y_pred, _ = self._forward_sample(x_seq)
-        return y_pred
+        return float(self._forward(x_seq[None])[0][0])
 
     def _snapshot(self):
         return {name: getattr(self, name).copy() for name in ["Wz", "bz", "Wy", "by"]}

@@ -1,125 +1,138 @@
-"""
-Data Fetcher - Yahoo Finance integration
-Async wrapper for yfinance with caching
-"""
+"""Market data and headlines from Yahoo Finance, with validation and a bounded, expiring cache."""
 
-import yfinance as yf
-import pandas as pd
 import asyncio
-import time
-from functools import lru_cache
 import logging
+import os
+import re
+import time
+from collections import OrderedDict
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+TICKER = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^]{0,14}$")
+PERIOD_DAYS = {"6mo": 183, "1y": 365, "2y": 730, "5y": 1826}
+WARMUP_DAYS = 330  # calendar days fetched before the period so SMA-200 is valid on day one
+SAMPLE = Path(__file__).with_name("sample_nifty50.csv")
 
-NEWS_CACHE_TTL_SECONDS = 15 * 60  # news moves faster than OHLCV; refresh every 15 min
+
+class BadRequest(ValueError):
+    """The caller asked for something we cannot serve. Safe to show to the user."""
+
+
+class TTLCache:
+    def __init__(self, ttl: float, size: int = 64, clock=time.monotonic):
+        self.ttl, self.size, self.clock, self.items = ttl, size, clock, OrderedDict()
+
+    def get(self, key):
+        hit = self.items.get(key)
+        if hit and self.clock() - hit[0] < self.ttl:
+            self.items.move_to_end(key)
+            return hit[1]
+        self.items.pop(key, None)
+        return None
+
+    def put(self, key, value):
+        self.items[key] = (self.clock(), value)
+        self.items.move_to_end(key)
+        while len(self.items) > self.size:
+            self.items.popitem(last=False)
+
+
+def clean_ticker(raw: str) -> str:
+    ticker = (raw or "").strip().upper()
+    if not TICKER.match(ticker):
+        raise BadRequest("That does not look like a ticker. Try AAPL, RELIANCE.NS or ^NSEI.")
+    return ticker
+
+
+def sample_prices() -> pd.DataFrame:
+    """Recorded Nifty 50 history (Nov 1995 to Jul 2023), used for tests and the offline demo."""
+    df = pd.read_csv(SAMPLE, parse_dates=["Date"], index_col="Date")
+    return df
 
 
 class DataFetcher:
-    def __init__(self):
-        self._cache = {}
-        self._news_cache = {}  # ticker -> (timestamp, headlines)
+    def __init__(self, source: str | None = None):
+        self.source = source or os.getenv("AEGIS_DATA", "yahoo")
+        self.prices = TTLCache(ttl=15 * 60)
+        self.news = TTLCache(ttl=15 * 60)
 
-    async def fetch(self, ticker: str, period: str = "1y") -> pd.DataFrame:
-        """Fetch OHLCV data from Yahoo Finance"""
-        cache_key = f"{ticker}_{period}"
+    async def fetch(
+        self, ticker: str, period: str = "1y", as_of: date | None = None
+    ) -> tuple[pd.DataFrame, pd.Timestamp]:
+        """Return (prices including warm-up, first date the caller actually asked for).
 
-        if cache_key in self._cache:
-            logger.info(f"Cache hit for {cache_key}")
-            return self._cache[cache_key]
-
-        df = await asyncio.to_thread(self._download, ticker, period)
-        self._cache[cache_key] = df
-        return df
-
-    def _download(self, ticker: str, period: str) -> pd.DataFrame:
-        """Download data synchronously"""
-        logger.info(f"Fetching {ticker} for period {period}")
-        ticker_obj = yf.Ticker(ticker)
-        df = ticker_obj.history(period=period)
-
-        if df.empty:
-            raise ValueError(f"No data found for ticker {ticker}")
-
-        # Standardize columns
-        df = df[['Open', 'High', 'Low', 'Close', 'Volume']].copy()
-        df.index.name = 'Date'
-        df = df.dropna()
-
-        logger.info(f"Fetched {len(df)} rows for {ticker}")
-        return df
-
-    async def fetch_news(self, ticker: str, limit: int = 10) -> list:
-        """Fetch recent real news headlines for a ticker via yfinance.
-
-        Returns a list of {title, publisher, publish_time, link} dicts,
-        newest-ish first (Yahoo doesn't guarantee strict ordering). Returns
-        an empty list (never raises) if no news is available or the
-        provider call fails — callers should treat that as "no real news
-        this cycle" and fall back gracefully rather than fabricate data.
+        With `as_of`, the history stops at that day, exactly as it looked at that close.
         """
-        now = time.time()
-        cached = self._news_cache.get(ticker)
-        if cached and (now - cached[0]) < NEWS_CACHE_TTL_SECONDS:
-            return cached[1]
+        if period not in PERIOD_DAYS:
+            raise BadRequest(f"Period must be one of {', '.join(PERIOD_DAYS)}.")
+        ticker = clean_ticker(ticker)
+        hit = self.prices.get((ticker, period, as_of))
+        if hit is None:
+            hit = await asyncio.to_thread(self._load, ticker, period, as_of)
+            self.prices.put((ticker, period, as_of), hit)
+        return hit
 
-        headlines = await asyncio.to_thread(self._download_news, ticker, limit)
-        self._news_cache[ticker] = (now, headlines)
-        return headlines
+    def _load(self, ticker, period, as_of=None):
+        days = PERIOD_DAYS[period]
+        if self.source == "sample":
+            if ticker != "^NSEI":  # never show Nifty prices under another company's name
+                raise BadRequest("Offline sample mode only has the Nifty 50. Enter ^NSEI.")
+            df = sample_prices().loc[: as_of and str(as_of)]
+            if df.empty:
+                raise BadRequest("The recorded history starts in November 1995.")
+            start = df.index[-1] - pd.Timedelta(days=days)
+            return df[df.index >= start - pd.Timedelta(days=WARMUP_DAYS)], start
+        import yfinance as yf
 
-    def _download_news(self, ticker: str, limit: int) -> list:
-        try:
-            raw_items = yf.Ticker(ticker).news or []
-        except Exception as e:
-            logger.warning(f"News fetch failed for {ticker}: {e}")
+        end = pd.Timestamp(as_of or date.today()) + pd.Timedelta(days=1)
+        start = end - pd.Timedelta(days=days)
+        df = yf.Ticker(ticker).history(
+            start=start - pd.Timedelta(days=WARMUP_DAYS), end=end, auto_adjust=True
+        )
+        if df is None or df.empty:
+            raise BadRequest(f"No price history for {ticker}. Check the symbol, and add .NS for NSE stocks.")
+        df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+        df.index = df.index.tz_localize(None).normalize()
+        df.index.name = "Date"
+        return df[~df.index.duplicated(keep="last")], start
+
+    async def fetch_news(self, ticker: str, limit: int = 10) -> list[dict]:
+        """Recent headlines. An empty list means "no news signal", never an invented one."""
+        if self.source == "sample":
             return []
+        ticker = clean_ticker(ticker)
+        hit = self.news.get(ticker)
+        if hit is None:
+            hit = await asyncio.to_thread(self._load_news, ticker, limit)
+            self.news.put(ticker, hit)
+        return hit
 
-        headlines = []
-        for item in raw_items[:limit]:
-            # yfinance's news schema has changed across versions — some
-            # nest fields under "content", older versions are flat.
-            content = item.get("content", item) if isinstance(item, dict) else {}
-            title = content.get("title") or item.get("title")
-            if not title:
-                continue
+    def _load_news(self, ticker, limit):
+        import yfinance as yf
 
-            publisher = None
-            provider = content.get("provider")
-            if isinstance(provider, dict):
-                publisher = provider.get("displayName")
-            publisher = publisher or content.get("publisher") or item.get("publisher") or "Unknown"
-
-            link = None
-            canonical_url = content.get("canonicalUrl")
-            if isinstance(canonical_url, dict):
-                link = canonical_url.get("url")
-            link = link or content.get("link") or item.get("link")
-
-            publish_time = content.get("pubDate") or item.get("providerPublishTime")
-
-            headlines.append({
-                "title": title,
-                "publisher": publisher,
-                "publish_time": publish_time,
-                "link": link,
-            })
-
-        logger.info(f"Fetched {len(headlines)} news headlines for {ticker}")
-        return headlines
-
-    def get_info(self, ticker: str) -> dict:
-        """Get company info"""
         try:
-            t = yf.Ticker(ticker)
-            info = t.info
-            return {
-                "name": info.get("longName", ticker),
-                "sector": info.get("sector", "Unknown"),
-                "market_cap": info.get("marketCap", 0),
-                "pe_ratio": info.get("trailingPE", None),
-                "52w_high": info.get("fiftyTwoWeekHigh", None),
-                "52w_low": info.get("fiftyTwoWeekLow", None),
-            }
-        except Exception:
-            return {"name": ticker}
+            raw = yf.Ticker(ticker).news or []
+        except Exception as err:  # the provider is unofficial and changes without notice
+            logger.warning("News unavailable for %s: %s", ticker, err)
+            return []
+        out = []
+        for item in raw[:limit]:
+            body = item.get("content", item) if isinstance(item, dict) else {}
+            if not body.get("title"):
+                continue
+            link = (body.get("canonicalUrl") or {}).get("url") or body.get("link")
+            out.append(
+                {
+                    "title": body["title"],
+                    "publisher": (body.get("provider") or {}).get("displayName")
+                    or body.get("publisher")
+                    or "Unknown",
+                    "link": link if str(link or "").startswith("https://") else None,
+                }
+            )
+        return out

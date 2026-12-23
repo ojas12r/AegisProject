@@ -1,266 +1,258 @@
-"""
-Algorithmic Trading System - FastAPI Backend
-Production-grade ML + Multi-Agent Reasoning Engine
-"""
+"""Aegis API. Five independent voices, one weighed verdict, every step inspectable."""
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import uvicorn
 import asyncio
-from typing import Optional
+import logging
+import os
+import time
+from collections import defaultdict, deque
+from datetime import date
+from typing import Literal
 
-from models.ml_engine import MLEngine
-from agents.cot_agents import MPFCoTOrchestrator
-from data.data_fetcher import DataFetcher
-from features.feature_engineer import FeatureEngineer
+import numpy as np
+from agents.panel import Panel
 from backtesting.backtester import Backtester
 from backtesting.walk_forward import WalkForwardValidator
+from data.data_fetcher import BadRequest, DataFetcher
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from features.feature_engineer import FeatureEngineer
+from models.ml_engine import MLEngine
+from pydantic import BaseModel, Field
 from risk.risk_manager import RiskManager
 
-app = FastAPI(
-    title="AlgoTrading AI System",
-    description="Production-grade algorithmic trading with ML + Multi-Agent Reasoning",
-    version="1.1.0"
-)
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("aegis")
 
+Period = Literal["6mo", "1y", "2y", "5y"]
+TRAIN_PERIOD = "5y"  # models always learn from five years, whatever range the chart shows
+
+app = FastAPI(
+    title="Aegis", version="2.0.0", description="Explainable trading research. Not investment advice."
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+    allow_origins=[
+        o.strip() for o in os.getenv("AEGIS_ORIGINS", "http://localhost:3000").split(",") if o.strip()
+    ],
 )
 
-# Initialize core modules
-ml_engine = MLEngine()
-cot_orchestrator = MPFCoTOrchestrator()
-data_fetcher = DataFetcher()
-feature_engineer = FeatureEngineer()
-backtester = Backtester()
-walk_forward_validator = WalkForwardValidator()
-risk_manager = RiskManager()
+engine, panel, fetcher = MLEngine(), Panel(), DataFetcher()
+engineer, backtester, risk = FeatureEngineer(), Backtester(), RiskManager()
+
+# Per-client sliding window. In-process: put a shared store behind it before running several workers.
+LIMIT, WINDOW = int(os.getenv("AEGIS_RATE_LIMIT", "60")), 60.0
+hits: dict[str, deque] = defaultdict(deque)
 
 
-def _require_features(features_df, ticker: str, period: str):
-    """Guard against empty feature sets (e.g. period too short for the
-    longest technical-indicator warmup window, like 200-day SMA/EMA).
-    Raises ValueError, which route handlers translate to HTTP 400."""
-    if features_df is None or len(features_df) == 0:
-        raise ValueError(
-            f"Not enough usable data for {ticker} over period='{period}' after "
-            f"computing technical indicators (some require ~200 trading days of "
-            f"warmup). Try a longer period, e.g. '1y' or '2y'."
-        )
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    if request.url.path not in ("/", "/health"):
+        now, seen = time.monotonic(), hits[request.client.host if request.client else "unknown"]
+        while seen and now - seen[0] > WINDOW:
+            seen.popleft()
+        if len(seen) >= LIMIT:
+            return JSONResponse(
+                {"detail": "Too many requests. Wait a minute and try again."},
+                429,
+                headers={"Retry-After": "60"},
+            )
+        seen.append(now)
+    return await call_next(request)
 
 
-class PredictRequest(BaseModel):
-    ticker: str = "AAPL"
-    period: str = "1y"
+@app.exception_handler(BadRequest)
+async def bad_request(_, err):
+    return JSONResponse({"detail": str(err)}, 400)
 
 
-class AnalyzeRequest(BaseModel):
-    ticker: str = "AAPL"
-    period: str = "1y"
+@app.exception_handler(Exception)
+async def unexpected(_, err):
+    logger.exception("Unhandled error", exc_info=err)  # full detail in the log, never in the response
+    return JSONResponse({"detail": "Something failed on our side. The error has been logged."}, 500)
 
 
-class DecisionRequest(BaseModel):
-    ticker: str = "AAPL"
-    period: str = "1y"
-    equity: float = 100000.0                # account equity, used for position sizing
-    current_drawdown: float = 0.0           # current account drawdown as a fraction (0.05 = 5%), for risk gating
-    open_risk_pct: float = 0.0              # risk already committed to other open positions, as a fraction of equity
+class Ask(BaseModel):
+    ticker: str = Field("AAPL", max_length=15)
+    period: Period = "1y"
 
 
-class BacktestRequest(BaseModel):
-    ticker: str = "AAPL"
-    period: str = "2y"
-    initial_capital: float = 100000.0
-    transaction_cost_bps: float = 10.0      # commission, in basis points of notional traded
-    slippage_bps: float = 5.0               # modeled slippage/spread cost, in basis points
+class DecisionAsk(Ask):
+    as_of: date | None = None  # weigh the stock as it stood at the close of this day
+    equity: float = Field(100_000, gt=0, le=1e12)
+    current_drawdown: float = Field(0, ge=0, lt=1)
+    open_risk_pct: float = Field(0, ge=0, le=1)
 
 
-class WalkForwardRequest(BaseModel):
-    ticker: str = "AAPL"
-    period: str = "5y"
-    train_window: int = 252
-    test_window: int = 63
-    step: int = 63
-    transaction_cost_bps: float = 10.0
-    slippage_bps: float = 5.0
+class BacktestAsk(Ask):
+    period: Period = "2y"
+    initial_capital: float = Field(100_000, gt=0, le=1e12)
+    transaction_cost_bps: float = Field(10, ge=0, le=500)
+    slippage_bps: float = Field(5, ge=0, le=500)
+    allow_short: bool = True
+
+
+class WalkAsk(Ask):
+    period: Period = "5y"
+    train_window: int = Field(504, ge=200, le=1500)
+    test_window: int = Field(63, ge=20, le=252)
+    transaction_cost_bps: float = Field(10, ge=0, le=500)
+    slippage_bps: float = Field(5, ge=0, le=500)
+
+
+async def load(ticker: str, period: str, as_of: date | None = None):
+    if as_of and as_of > date.today():
+        raise BadRequest("That day has not happened yet.")
+    raw, start = await fetcher.fetch(ticker, period, as_of)
+    features = await asyncio.to_thread(engineer.compute_all, raw)
+    features = features[features.index >= start]
+    if len(features) < 30:
+        raise BadRequest("Too little history for this symbol. Try a longer period.")
+    return features
+
+
+async def no_news() -> list:
+    return []
+
+
+async def judge(ticker: str, as_of: date | None = None) -> tuple:
+    # The news feed only has today's headlines, so for a past day that voice abstains.
+    past = as_of is not None and as_of < date.today()
+    features, news = await asyncio.gather(
+        load(ticker, TRAIN_PERIOD, as_of), no_news() if past else fetcher.fetch_news(ticker)
+    )
+    predictions, analysis = await asyncio.gather(
+        asyncio.to_thread(engine.predict, features, ticker.upper()),
+        panel.run(features, news),
+    )
+    return features, predictions, analysis, panel.decide(predictions, analysis)
 
 
 @app.get("/")
 async def root():
-    return {"status": "AlgoTrading AI System Online", "version": "1.0.0"}
+    return {"service": "Aegis", "version": app.version, "docs": "/docs"}
 
 
 @app.get("/health")
 async def health():
-    return {
-        "status": "healthy",
-        "models": ["xgboost", "lstm (numpy, BPTT-trained)"],
-        "agents": ["technical", "sentiment (real news + VADER)", "volatility"],
-        "risk_management": "enabled",
-    }
-
-
-@app.post("/predict")
-async def predict(req: PredictRequest):
-    """Returns ML predictions from XGBoost and LSTM models"""
-    try:
-        df = await data_fetcher.fetch(req.ticker, req.period)
-        features_df = feature_engineer.compute_all(df)
-        _require_features(features_df, req.ticker, req.period)
-        predictions = ml_engine.predict(features_df, df, req.ticker)
-        return {
-            "ticker": req.ticker,
-            "predictions": predictions,
-            "status": "success"
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/analyze")
-async def analyze(req: AnalyzeRequest):
-    """Runs MPF CoT multi-agent reasoning pipeline"""
-    try:
-        df = await data_fetcher.fetch(req.ticker, req.period)
-        features_df = feature_engineer.compute_all(df)
-        _require_features(features_df, req.ticker, req.period)
-        news_headlines = await data_fetcher.fetch_news(req.ticker)
-        analysis = await cot_orchestrator.run(features_df, df, req.ticker, news_headlines=news_headlines)
-        return {
-            "ticker": req.ticker,
-            "analysis": analysis,
-            "status": "success"
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {"status": "ok", "data": fetcher.source}
 
 
 @app.post("/decision")
-async def decision(req: DecisionRequest):
-    """Returns final aggregated decision with confidence + reasoning + a sized position/risk plan"""
-    try:
-        df = await data_fetcher.fetch(req.ticker, req.period)
-        features_df = feature_engineer.compute_all(df)
-        _require_features(features_df, req.ticker, req.period)
-        news_headlines = await data_fetcher.fetch_news(req.ticker)
-
-        # Run ML and agents concurrently
-        predictions, analysis = await asyncio.gather(
-            asyncio.to_thread(ml_engine.predict, features_df, df, req.ticker),
-            cot_orchestrator.run(features_df, df, req.ticker, news_headlines=news_headlines)
-        )
-
-        final_decision = cot_orchestrator.aggregate_decision(predictions, analysis)
-
-        # Position sizing / risk management for the aggregated signal
-        latest = features_df.iloc[-1]
-        current_price = float(df['Close'].iloc[-1])
-        atr = float(latest.get('ATR', current_price * 0.02))  # fallback ~2% if ATR missing
-
-        risk_plan = risk_manager.size_position(
-            equity=req.equity,
-            price=current_price,
-            atr=atr,
-            direction=final_decision["decision"],
-            confidence=final_decision["confidence"],
-            current_drawdown=req.current_drawdown,
-            open_risk_pct=req.open_risk_pct,
-        )
-
-        return {
-            "ticker": req.ticker,
-            "decision": final_decision,
+async def decision(ask: DecisionAsk):
+    features, predictions, analysis, verdict = await judge(ask.ticker, ask.as_of)
+    last = features.iloc[-1]
+    plan = risk.size_position(
+        equity=ask.equity,
+        price=float(last["Close"]),
+        atr=float(last["ATR"]),
+        direction=verdict["decision"],
+        confidence=verdict["conviction"],
+        current_drawdown=ask.current_drawdown,
+        open_risk_pct=ask.open_risk_pct,
+    )
+    return clean(
+        {
+            "ticker": ask.ticker.upper(),
+            "as_of": str(features.index[-1].date()),
+            "price": round(float(last["Close"]), 2),
+            "change_pct": round(float(features["Close"].pct_change().iloc[-1] * 100), 2),
+            "decision": verdict,
             "predictions": predictions,
             "analysis": analysis,
-            "risk_plan": risk_plan,
-            "status": "success"
+            "risk_plan": plan,
         }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    )
+
+
+@app.get("/scan")
+async def scan(tickers: str = Query(..., max_length=200)):
+    """Score a watchlist. One bad symbol reports its own error and does not fail the rest."""
+    names = list(dict.fromkeys(t.strip().upper() for t in tickers.split(",") if t.strip()))[:12]
+    if not names:
+        raise BadRequest("Give at least one ticker.")
+    gate = asyncio.Semaphore(3)
+
+    async def one(name):
+        async with gate:
+            try:
+                f, _, _, v = await judge(name)
+                return {
+                    "ticker": name,
+                    "price": round(float(f["Close"].iloc[-1]), 2),
+                    "score": v["score"],
+                    "decision": v["decision"],
+                    "agreement": v["agreement"],
+                    "month_pct": round(float(f["Momentum_20"].iloc[-1] * 100), 2),
+                }
+            except BadRequest as err:
+                return {"ticker": name, "error": str(err)}
+
+    rows = await asyncio.gather(*map(one, names))
+    return {"rows": sorted(rows, key=lambda r: -r.get("score", 0))}
 
 
 @app.post("/backtest")
-async def backtest(req: BacktestRequest):
-    """Runs backtesting simulation with performance metrics, net of transaction costs + slippage"""
-    try:
-        df = await data_fetcher.fetch(req.ticker, req.period)
-        features_df = feature_engineer.compute_all(df)
-        _require_features(features_df, req.ticker, req.period)
-        results = backtester.run(
-            features_df, df, req.initial_capital,
-            transaction_cost_bps=req.transaction_cost_bps,
-            slippage_bps=req.slippage_bps,
-        )
-        return {
-            "ticker": req.ticker,
-            "backtest": results,
-            "status": "success"
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+async def backtest(ask: BacktestAsk):
+    features = await load(ask.ticker, ask.period)
+    result = await asyncio.to_thread(
+        backtester.run,
+        features,
+        ask.initial_capital,
+        ask.transaction_cost_bps,
+        ask.slippage_bps,
+        None,
+        ask.allow_short,
+    )
+    return clean({"ticker": ask.ticker.upper(), "period": ask.period, **result})
 
 
 @app.post("/walk-forward")
-async def walk_forward(req: WalkForwardRequest):
-    """Runs rolling walk-forward validation: retrains on each window and evaluates
-    strictly out-of-sample on the following window, repeated across history.
-    This is the methodologically sound way to estimate real performance —
-    use it instead of trusting a single /backtest run at face value."""
-    try:
-        df = await data_fetcher.fetch(req.ticker, req.period)
-        features_df = feature_engineer.compute_all(df)
-
-        validator = WalkForwardValidator(
-            train_window=req.train_window,
-            test_window=req.test_window,
-            step=req.step,
-            transaction_cost_bps=req.transaction_cost_bps,
-            slippage_bps=req.slippage_bps,
-        )
-        results = validator.run(features_df, df, ticker=req.ticker)
-        return {
-            "ticker": req.ticker,
-            "walk_forward": results,
-            "status": "success"
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+async def walk_forward(ask: WalkAsk):
+    features = await load(ask.ticker, ask.period)
+    check = WalkForwardValidator(
+        ask.train_window, ask.test_window, ask.transaction_cost_bps, ask.slippage_bps
+    )
+    return clean(await asyncio.to_thread(check.run, features, ask.ticker.upper()))
 
 
 @app.get("/market-data/{ticker}")
-async def market_data(ticker: str, period: str = Query(default="1y")):
-    """Fetches OHLCV data + computed indicators"""
-    try:
-        df = await data_fetcher.fetch(ticker, period)
-        features_df = feature_engineer.compute_all(df)
-        _require_features(features_df, ticker, period)
-        data = features_df.tail(252).reset_index()
-        data['Date'] = data['Date'].astype(str)
-        return {
-            "ticker": ticker,
-            "data": data.to_dict(orient="records"),
-            "status": "success"
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+async def market_data(ticker: str, period: Period = "1y", as_of: date | None = None):
+    f = await load(ticker, period, as_of)
+    cols = [
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Volume",
+        "EMA_21",
+        "EMA_50",
+        "SMA_200",
+        "BB_Upper",
+        "BB_Lower",
+        "RSI",
+        "MACD_Hist",
+        "Volatility_30",
+    ]
+    rows = f[cols].round(4).reset_index()
+    rows["Date"] = rows["Date"].dt.strftime("%Y-%m-%d")
+    return clean({"ticker": ticker.upper(), "data": rows.to_dict(orient="records")})
+
+
+def clean(value):
+    """JSON has no NaN and no NumPy scalars."""
+    if isinstance(value, dict):
+        return {k: clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(v) for v in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    return None if isinstance(value, float) and not np.isfinite(value) else value
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    import uvicorn
+
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

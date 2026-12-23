@@ -1,0 +1,8 @@
+line-length = 110
+
+[lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "E731", "B008", "B905", "SIM105"] # long messages, short lambdas, FastAPI defaults, equal-length zips
+
+[lint.per-file-ignores]
+"scripts/*" = ["E402"] # the path is set up before the import
