@@ -16,12 +16,14 @@ import {
   VERDICT,
   type Backtest,
   type Bar,
+  type Call,
   type Decision,
   type Period,
   type ScanRow,
   type Stretch,
   type WalkForward,
 } from '@/lib/api';
+import { size } from '@/lib/size';
 import { decide, lean, record } from '@/lib/words';
 
 type Load<T> = { data?: T; error?: string; busy?: boolean };
@@ -81,8 +83,8 @@ export function Desk() {
 
   const judge = useCallback(() => {
     if (DEMO) runDays(() => api.days(stretch));
-    else runVerdict(() => api.decision(ticker, equity, asOf));
-  }, [ticker, equity, asOf, stretch, runVerdict, runDays]);
+    else runVerdict(() => api.decision(ticker, asOf));
+  }, [ticker, asOf, stretch, runVerdict, runDays]);
 
   // The demo has all its prices in one file and cuts them to the day on screen.
   const loadPeriod = DEMO ? '5y' : period;
@@ -123,6 +125,20 @@ export function Desk() {
     ? decide(votes, d?.decision.regime === 'EXTREME_VOLATILITY')
     : undefined;
   const call = trial?.call ?? d?.decision.decision ?? 'HOLD';
+  const balance = trial?.balance ?? d?.decision.balance ?? 0;
+  const score = trial
+    ? Math.min(10, Math.max(1, 5.5 + 4.5 * balance)).toFixed(1)
+    : d?.decision.score;
+
+  /** The nearest recorded day with a trade to size, looking back first. */
+  const toTrade = () => {
+    const all = days.data ?? [];
+    const trades = all.flatMap((x, i) => (x.risk_plan.tradeable ? [i] : []));
+    const to = trades.filter((i) => i < index).pop() ?? trades[0];
+    if (to === undefined) return;
+    play.stop();
+    seek(to);
+  };
   const tally = useMemo(() => (points.length ? record(points) : ''), [points]);
   const end = DEMO ? d?.as_of : undefined;
   const shown = useMemo(
@@ -201,8 +217,8 @@ export function Desk() {
                   {d.ticker === '^NSEI' ? 'Nifty 50' : d.ticker}, {day(d.as_of)}
                 </p>
                 <p>
-                  {money(d.price)}, {signed(d.change_pct, 2)} on the day. Score{' '}
-                  <b>{d.decision.score}</b> out of 10.
+                  {money(d.price)}, {signed(d.change_pct, 2)} on the day. Score <b>{score}</b> out
+                  of 10.
                 </p>
                 <p>
                   {trial ? (
@@ -308,7 +324,17 @@ export function Desk() {
             {tab === 'why' && d && <Why d={d} voice={voice} />}
             {tab === 'proof' && <Proof state={proof} />}
             {tab === 'backtest' && <Test state={bt} />}
-            {tab === 'trade' && d && <Plan d={d} equity={equity} setEquity={setEquity} />}
+            {tab === 'trade' && d && (
+              <Plan
+                d={d}
+                call={call}
+                balance={balance}
+                vetoed={trial?.vetoed ?? d.decision.vetoed_by_volatility}
+                equity={equity}
+                setEquity={setEquity}
+                toTrade={DEMO ? toTrade : undefined}
+              />
+            )}
           </div>
         </section>
 
@@ -622,20 +648,27 @@ function Test({ state }: { state: Load<Backtest> }) {
 
 function Plan({
   d,
+  call,
+  balance,
+  vetoed,
   equity,
   setEquity,
+  toTrade,
 }: {
   d: Decision;
+  call: Call;
+  balance: number;
+  vetoed: boolean;
   equity: number;
   setEquity: (n: number) => void;
+  toTrade?: () => void;
 }) {
-  const p = d.risk_plan;
+  const p = size(d, equity, call, balance);
   return (
     <div className="why">
       <div>
         <h3>Your account</h3>
         <form
-          key={equity}
           onSubmit={(e) => {
             e.preventDefault();
             const n = +new FormData(e.currentTarget).get('equity')!;
@@ -649,51 +682,56 @@ function Plan({
               name="equity"
               type="number"
               min="1"
+              max="1000000000000"
+              step="any"
+              required
               defaultValue={equity}
-              disabled={DEMO}
             />
-            <button className="button" disabled={DEMO}>
-              Resize
-            </button>
+            <button className="button">Resize</button>
           </div>
         </form>
       </div>
-      <div>
-        {!p.tradeable ? (
+      <div aria-live="polite">
+        {!p ? (
           <>
             <h3>No trade</h3>
             <p>
-              {d.decision.decision === 'HOLD'
-                ? 'The verdict is hold, so there is nothing to size. The plan appears when the votes lean far enough to act.'
-                : p.reason}
+              {vetoed
+                ? 'Extreme volatility stopped this trade, so there is nothing to size.'
+                : 'The verdict is hold, so there is nothing to size. The plan appears when the votes lean far enough to act.'}
             </p>
+            {toTrade && (
+              <button className="plain" onClick={toTrade}>
+                Go to a day with a trade
+              </button>
+            )}
           </>
         ) : (
           <>
             <h3>
-              {d.decision.decision === 'BUY' ? 'Buy' : 'Sell short'} {p.shares.toFixed(2)} shares
+              {call === 'BUY' ? 'Buy' : 'Sell short'} {money(+p.shares.toFixed(2))} shares
             </h3>
             <dl className="stats">
               <div>
                 <dt>Entry</dt>
-                <dd>{money(p.entry_price!)}</dd>
+                <dd>{money(p.entry)}</dd>
               </div>
               <div>
                 <dt>Stop</dt>
-                <dd>{money(p.stop_loss_price!)}</dd>
+                <dd>{money(p.stop)}</dd>
               </div>
               <div>
                 <dt>Target</dt>
-                <dd>{money(p.take_profit_price!)}</dd>
+                <dd>{money(p.target)}</dd>
               </div>
               <div>
                 <dt>Loss at stop</dt>
-                <dd>{money(p.risk_amount)}</dd>
+                <dd>{money(p.loss)}</dd>
               </div>
             </dl>
             <p className="soft">
-              {p.position_pct_of_equity}% of equity. Stop at twice the average daily range, target
-              at three times.
+              {p.share.toFixed(1)}% of an account of {money(equity)}. Stop at twice the average
+              daily range, target at three times.
             </p>
           </>
         )}

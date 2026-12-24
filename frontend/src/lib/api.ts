@@ -37,6 +37,7 @@ export type Decision = {
     'technical' | 'sentiment' | 'volatility',
     {
       reasoning: string[];
+      metrics?: { atr_pct?: number };
       headlines_analyzed?: {
         title: string;
         publisher: string;
@@ -174,8 +175,8 @@ const demo = <T>(name: string) => read<T>(`/demo/${name}.json`);
 
 export const api = {
   /** `asOf` weighs the stock as it stood at the close of that day. Empty means today. */
-  decision: (ticker: string, equity: number, asOf: string) =>
-    post<Decision>('/decision', { ticker, equity, as_of: asOf || null }),
+  decision: (ticker: string, asOf: string) =>
+    post<Decision>('/decision', { ticker, as_of: asOf || null }),
   /** Every recorded day of one stretch, for the demo. */
   days: (stretch: Stretch) => demo<Decision[]>(`days-${stretch}`),
   bars: async (ticker: string, period: Period, asOf: string) =>

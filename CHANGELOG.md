@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1
+
+- **The trade plan can be resized in the demo.** The account box was switched off there. Position sizing now also runs in the page, and a test checks it against every plan the backend recorded.
+- **The score and the trade plan follow a moved vote.** Both used to stay on the recorded verdict.
+
 ## 2.1
 
 - **Any day, not only today.** `/decision` and `/market-data` take `as_of`. The history is cut at that close before anything is computed, and a test deletes the later prices to prove the answer does not change.
