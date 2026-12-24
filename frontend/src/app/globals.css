@@ -575,6 +575,10 @@ td:first-child {
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+/* Half a page is too narrow for four prices side by side. */
+.why .stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .row {
   display: flex;
   gap: 8px;
