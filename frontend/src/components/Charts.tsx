@@ -17,11 +17,11 @@ function build(el: HTMLElement): Chart {
     autoSize: true,
     layout: {
       background: { type: ColorType.Solid, color: 'transparent' },
-      textColor: '#4c5678',
+      textColor: '#565b66',
       fontFamily: 'Instrument Sans Variable, sans-serif',
       fontSize: 13,
     },
-    grid: { vertLines: { visible: false }, horzLines: { color: '#e4e8f5' } },
+    grid: { vertLines: { visible: false }, horzLines: { color: '#e3e6e7' } },
     rightPriceScale: { borderVisible: false },
     timeScale: { borderVisible: false },
   });
@@ -41,11 +41,11 @@ function build(el: HTMLElement): Chart {
       crosshairMarkerVisible: false,
       ...quiet,
     });
-  const fast = line('#1d3fd8');
+  const fast = line('#1a1c26');
   const slow = line('#c98a3a');
   const volume = chart.addSeries(HistogramSeries, {
     priceScaleId: '',
-    color: '#cfd7f2',
+    color: '#cfd4d6',
     ...quiet,
   });
   volume.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
@@ -168,7 +168,7 @@ export function Lines({
           />
         ))}
         {at !== null && (
-          <path d={`M${x(at)} 8V${height - 28}`} stroke="#0b1230" strokeOpacity=".35" />
+          <path d={`M${x(at)} 8V${height - 28}`} stroke="#1a1c26" strokeOpacity=".35" />
         )}
         {ends.map((e) => (
           <g key={e.name}>

@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import '@fontsource-variable/instrument-sans/wght.css';
+import '@fontsource-variable/archivo/wdth.css';
 import './globals.css';
 
 export const metadata: Metadata = {

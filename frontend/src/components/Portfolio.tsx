@@ -218,11 +218,11 @@ export function Portfolio() {
               series={[
                 {
                   name: 'Equal amounts',
-                  color: '#0b1230',
+                  color: '#1a1c26',
                   values: test.curve.map((p) => p.equal),
                   dash: true,
                 },
-                { name: 'Aegis', color: '#1d3fd8', values: test.curve.map((p) => p.aegis) },
+                { name: 'Aegis', color: '#ee3a10', values: test.curve.map((p) => p.aegis) },
               ]}
             />
             <p className="soft note">

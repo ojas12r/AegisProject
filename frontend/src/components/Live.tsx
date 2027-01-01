@@ -9,10 +9,13 @@ export function Live({ root }: { root: string }) {
     let stop = () => {};
     let gone = false;
     page.classList.add('loading');
-    const ready = () => page.classList.remove('loading');
     import('@/lib/scroll')
-      .then(({ start }) => start(document.getElementById(root)!, ready))
-      .then((end) => (gone ? end() : (stop = end)))
+      .then(({ start }) => start(document.getElementById(root)!))
+      .then((end) => {
+        page.classList.remove('loading');
+        if (gone) end();
+        else stop = end;
+      })
       .catch((error) => {
         console.warn('Showing the still version:', error);
         page.classList.remove('loading', 'live');
@@ -20,7 +23,7 @@ export function Live({ root }: { root: string }) {
     return () => {
       gone = true;
       stop();
-      ready();
+      page.classList.remove('loading');
     };
   }, [root]);
   return null;

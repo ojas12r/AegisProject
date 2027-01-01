@@ -2,7 +2,7 @@
 
 Five independent models vote on a stock. Aegis weighs the votes, explains each one, measures how much a bad day could cost, and shows how the whole method did on data it had never seen.
 
-![The Aegis landing page: a steel shield of five rings behind the name](docs/screenshot.jpg)
+![The Aegis landing page: the name spelled in 5,860 beads, one for each trading day](docs/screenshot.jpg)
 
 The demo plays 360 recorded days of the Nifty 50. Drag the line to a date, or drag a vote to see what would have changed the call. With the backend running, Aegis weighs any stock on any past day, using only what was known at that close.
 
@@ -84,7 +84,7 @@ Each answer is saved in SQLite with its exact prices, settings and library versi
 
 ## The landing page
 
-One Three.js scene in `frontend/src/world`, with no models or images. The shield is made of the five votes, each ring as wide as its weight. Every trading day since 2000 is an arrow, and the 65 days that beat the risk forecast come out of the back. It is drawn from `frontend/public/demo/world.json`, and a test compares that file with the risk report. Scroll position sets the time, so scrolling back shows the same picture. With reduced motion, or without WebGL or JavaScript, the same words stand over still pictures.
+One bead for every trading day of the Nifty 50 since 2000, 5,860 in all. The same beads spell the name, draw the price, pile up against the risk forecast and end as the tested quarters. You can pick a date and follow that day down the page. The code is in `frontend/src/beads`, the data in `frontend/public/demo/beads.json`, and a test compares it with the risk report and the walk-forward. With reduced motion, or without WebGL or JavaScript, the same words stand with still pictures.
 
 ## Tests
 
@@ -98,7 +98,7 @@ cd backend && pip install -r requirements-dev.txt && python -m pytest
 | `choose_policy.py` | Scores the 30 trading rules, then the winner on unseen days |
 | `backtest_portfolio.py` | Runs the portfolio rules over 22 years |
 | `record_votes.py` | Records the vote for every day since 2012 |
-| `record_demo.py`, `record_replay.py`, `record_world.py` | Record what the demo and the landing page show, run in this order |
+| `record_demo.py`, `record_replay.py`, `record_beads.py` | Record what the demo and the landing page show, run in this order |
 
 ## Limits
 
