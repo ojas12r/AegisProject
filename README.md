@@ -2,7 +2,7 @@
 
 Five independent models vote on a stock. Aegis weighs the votes, explains each one, measures how much a bad day could cost, and shows how the whole method did on data it had never seen.
 
-![The Aegis landing page, with a buy verdict shown on a balance](docs/screenshot.jpg)
+![The Aegis landing page: a steel shield of five rings behind the name](docs/screenshot.jpg)
 
 The demo plays 360 recorded days of the Nifty 50. Drag the line to a date, or drag a vote to see what would have changed the call. With the backend running, Aegis weighs any stock on any past day, using only what was known at that close.
 
@@ -82,6 +82,10 @@ All 20 companies were still large in 2022, which flatters both. The vote does no
 
 Each answer is saved in SQLite with its exact prices, settings and library versions. `POST /decisions/{id}/replay` retrains the models from the saved prices and compares every field. Records are chained by fingerprint, so `GET /decisions/check` finds an edited one.
 
+## The landing page
+
+One Three.js scene in `frontend/src/world`, with no models or images. The shield is made of the five votes, each ring as wide as its weight. Every trading day since 2000 is an arrow, and the 65 days that beat the risk forecast come out of the back. It is drawn from `frontend/public/demo/world.json`, and a test compares that file with the risk report. Scroll position sets the time, so scrolling back shows the same picture. With reduced motion, or without WebGL or JavaScript, the same words stand over still pictures.
+
 ## Tests
 
 ```bash
@@ -94,7 +98,7 @@ cd backend && pip install -r requirements-dev.txt && python -m pytest
 | `choose_policy.py` | Scores the 30 trading rules, then the winner on unseen days |
 | `backtest_portfolio.py` | Runs the portfolio rules over 22 years |
 | `record_votes.py` | Records the vote for every day since 2012 |
-| `record_demo.py`, `record_replay.py` | Record what the demo shows |
+| `record_demo.py`, `record_replay.py`, `record_world.py` | Record what the demo and the landing page show, run in this order |
 
 ## Limits
 

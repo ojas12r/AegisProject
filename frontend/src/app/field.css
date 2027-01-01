@@ -114,6 +114,9 @@ html:not(.live) .frame .name {
 html:not(.live) .frame:has(.open) {
   align-content: start;
 }
+html:not(.live) .frame:has(.open)::after {
+  background: linear-gradient(#04081880, #04081800 40%);
+}
 html:not(.live) .moving {
   display: none;
 }

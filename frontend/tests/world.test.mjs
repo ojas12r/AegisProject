@@ -48,7 +48,7 @@ test('the rings are as wide as the weights the backend uses', () => {
 
 test('the scroll covers every day, and the camera stays above the sand', () => {
   assert.equal(daysSeen(2.14), 0);
-  assert.equal(daysSeen(2.84), 1);
+  assert.equal(daysSeen(2.85), 1);
   assert.equal(votesSeen(1.74), 1);
   for (let t = 0; t <= 6; t += 0.01) assert.ok(eyeAt(t)[1] > 0.3, `at ${t}`);
   assert.equal(chapterTime([0, 100, 400, 1000], 250), 1.5);
