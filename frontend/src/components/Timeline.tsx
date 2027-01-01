@@ -4,7 +4,7 @@ import { day, VERDICT, type Call } from '@/lib/api';
 
 export type Point = { date: string; price: number; call: Call };
 
-const COLOR: Record<Call, string> = { BUY: '#8fe6c6', SELL: '#ff9d86', HOLD: '#4a5686' };
+const COLOR: Record<Call, string> = { BUY: '#8fe6c6', SELL: '#ff9d86', HOLD: '#565b66' };
 const BEAT = 300; // milliseconds per trading day
 
 /** Steps through the days on its own until the last one. */

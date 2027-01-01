@@ -1,4 +1,4 @@
-/** The five votes, from the rim of the shield inwards. Weights are Panel.WEIGHTS in the backend. */
+/** The five votes, the heaviest first. Weights are Panel.WEIGHTS in the backend. */
 export const VOICES = [
   ['technical', 'Technical', 0.3],
   ['xgboost', 'XGBoost', 0.25],

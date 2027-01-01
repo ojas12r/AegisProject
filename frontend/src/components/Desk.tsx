@@ -314,7 +314,7 @@ export function Desk() {
             <div className="price wait" />
           )}
           <p className="key">
-            <i style={{ background: '#1d3fd8' }} />
+            <i style={{ background: '#1a1c26' }} />
             21-day average
             <i style={{ background: '#c98a3a' }} />
             200-day average
@@ -558,11 +558,11 @@ function Proof({ state }: { state: Load<WalkForward> }) {
         series={[
           {
             name: 'Buy and hold',
-            color: '#0b1230',
+            color: '#1a1c26',
             values: w.equity_curve.map((p) => p.benchmark),
             dash: true,
           },
-          { name: 'Aegis', color: '#1d3fd8', values: w.equity_curve.map((p) => p.vote) },
+          { name: 'Aegis', color: '#ee3a10', values: w.equity_curve.map((p) => p.vote) },
           { name: 'XGBoost alone', color: '#a86a1c', values: w.equity_curve.map((p) => p.model) },
         ]}
       />
@@ -696,8 +696,8 @@ function Test({ state }: { state: Load<Backtest> }) {
         dates={c.map((p) => p.date)}
         unit="money"
         series={[
-          { name: 'Buy and hold', color: '#0b1230', values: c.map((p) => p.benchmark), dash: true },
-          { name: 'Rule', color: '#1d3fd8', values: c.map((p) => p.strategy) },
+          { name: 'Buy and hold', color: '#1a1c26', values: c.map((p) => p.benchmark), dash: true },
+          { name: 'Rule', color: '#ee3a10', values: c.map((p) => p.strategy) },
         ]}
       />
       <dl className="stats">

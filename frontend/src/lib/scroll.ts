@@ -1,123 +1,117 @@
-/** Joins the page to the scene: scroll in, words, labels and the reading out. */
+/** Joins the page to the beads: scroll in, and words, labels and dates out. */
 import Lenis from 'lenis';
-import { chapterTime, clamp, step } from '@/world/timeline';
-import { yearOf } from '@/world/days';
-import type { Data, Spot, World as Scene } from '@/world/World';
+import { Beads, type Spot } from '@/beads/Beads';
+import { dayOn, type Data } from '@/beads/days';
+import { chapterTime, clamp, step } from '@/beads/timeline';
+import { signed } from '@/lib/api';
 
-const MONTH = new Intl.DateTimeFormat('en-GB', {
-  month: 'short',
-  year: 'numeric',
-  timeZone: 'UTC',
-});
-const DAY = new Intl.DateTimeFormat('en-GB', {
+const DATE = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric',
   month: 'short',
   year: 'numeric',
   timeZone: 'UTC',
 });
-const CALL = { BUY: 'Buy', SELL: 'Sell', HOLD: 'Hold' };
 
-export async function start(root: HTMLElement, onReady: () => void): Promise<() => void> {
+export async function start(root: HTMLElement): Promise<() => void> {
   const page = document.documentElement;
   const all = (name: string) => [...root.querySelectorAll<HTMLElement>(`[data-${name}]`)];
-  const [load, main, side] = ['load', 'main', 'side'].map((name) => all(name)[0]);
-  const chapters = all('chapter');
-  const rings = all('ring');
-  const held = all('held');
+  const [followed, pointed, wall, head] = ['followed', 'pointed', 'wall', 'head'].map(
+    (name) => all(name)[0],
+  );
+  const [chapters, years, crash, rows] = ['chapter', 'year', 'crash', 'row'].map(all);
+  const input = root.querySelector<HTMLInputElement>('[data-day]')!;
   const beats = all('from').map((el) => ({
     el,
     from: Number(el.dataset.from),
     to: Number(el.dataset.to),
     shown: false,
   }));
+  const data: Data = await fetch('/demo/beads.json').then((r) => {
+    if (!r.ok) throw new Error(`The days did not load (${r.status})`);
+    return r.json();
+  });
 
-  const [{ World }, data] = await Promise.all([
-    import('@/world/World'),
-    fetch('/demo/world.json').then((r) => r.json() as Promise<Data>),
-  ]);
-  const first = Date.parse(data.from);
-  let sum = 0;
-  const dates = data.gaps.map((gap) => first + (sum += gap) * 864e5);
-  let through = 0;
-  const broke = data.depth.map((d) => (through += d > 1 ? 1 : 0));
-
-  const [start2020, end2020] = yearOf(data, 2020);
-  const ofYear = data.depth.slice(start2020, end2020 + 1).filter((d) => d > 1).length;
-
-  let said = '';
-  const say = (a: string, b: string, call = '') => {
-    if (said === a + b) return;
-    said = a + b;
-    main.textContent = a;
-    side.textContent = b;
-    main.dataset.call = call;
+  const put = (el: HTMLElement, s: Spot | null | undefined, lift = 0) => {
+    el.hidden = !s;
+    if (s) el.style.transform = `translate(${s.x.toFixed(1)}px, ${(s.y + lift).toFixed(1)}px)`;
   };
-  const point = (els: HTMLElement[], spots: Spot[]) =>
-    els.forEach((el, i) => {
-      const s = spots[Number(el.dataset.at ?? i)];
-      el.hidden = !s;
-      if (!s) return;
-      el.style.transform = `translate(${s.toX.toFixed(1)}px, ${s.toY.toFixed(1)}px)`;
-      const [dx, dy] = [s.x - s.toX, s.y - s.toY];
-      el.style.setProperty('--long', `${Math.hypot(dx, dy).toFixed(1)}px`);
-      el.style.setProperty('--turn', `${Math.atan2(dy, dx).toFixed(3)}rad`);
-    });
+  /** A note beside a bead, kept inside the window. */
+  const note = (el: HTMLElement, s: Spot | null, day: number) => {
+    if (!s || s.y < 0 || s.y > innerHeight) return put(el, null);
+    if (el.dataset.is !== String(day)) {
+      el.dataset.is = String(day);
+      el.children[0].textContent = DATE.format(beads.days.date[day]);
+      const over = beads.days.used[day] > 1;
+      el.children[1].textContent =
+        signed(data.move[day] / 100, 1) +
+        (over ? `, forecast ${signed(-data.limit[day] / 100, 1)}` : '');
+    }
+    put(el, s, -s.r - 10);
+    el.dataset.side = s.x > innerWidth - 190 ? 'left' : s.x < 130 ? 'right' : '';
+  };
 
-  const world: Scene = new World({
+  const beads: Beads = new Beads({
     canvas: root.querySelector('canvas')!,
     data,
-    onLoad: (part) =>
-      (load.textContent = Math.round(data.depth.length * part).toLocaleString('en-IN')),
-    onFrame({ time, vote, day, rings: spots, held: tops }) {
-      page.classList.toggle('named', time > 0.8);
-      page.classList.toggle('landed', time > 5.04);
+    onFrame(r) {
+      const t = r.time;
+      page.classList.toggle('named', t > 0.5);
+      page.classList.toggle('landed', t > 5);
       for (const b of beats) {
-        const now = time > b.from && time < b.to;
+        const now = t > b.from && t < b.to;
         if (now !== b.shown) {
           b.shown = now;
           b.el.classList.toggle('on', now);
         }
         if (!now) continue;
-        const k = clamp((time - b.from) / (b.to - b.from));
+        const k = clamp((t - b.from) / (b.to - b.from));
         b.el.style.setProperty('--in', b.from < 0 ? '1' : step(0, 0.3, k).toFixed(3));
-        b.el.style.setProperty('--out', step(0.88, 1, k).toFixed(3));
+        b.el.style.setProperty('--out', b.to > 5 ? '0' : step(0.88, 1, k).toFixed(3));
       }
-      const v = data.votes[vote];
-      point(rings, spots);
-      point(held, tops);
-      if (spots.length)
-        rings.forEach((el) => {
-          const lean = v.stance[el.dataset.ring!];
-          const word =
-            lean === undefined ? 'no news' : lean > 0.2 ? 'buy' : lean < -0.2 ? 'sell' : 'hold';
-          const slot = el.lastElementChild!;
-          if (slot.textContent !== word) slot.textContent = word;
-        });
-      if (time < 1.1) say('', '');
-      else if (time < 2.06) say(DAY.format(Date.parse(v.date)), CALL[v.call], v.call);
-      else if (time < 3.05)
-        say(
-          MONTH.format(dates[day]),
-          broke[day] ? `${broke[day]} came through` : 'None came through yet',
-        );
-      else if (time > 3.37 && time < 3.65) say(`${ofYear} came through`, 'in 2020');
-      else if (time > 3.65 && time < 3.98)
-        say(`${data.bell.length} came through`, 'with a bell curve');
-      else if (time < 4.1)
-        say(`${through} came through`, `of ${data.depth.length.toLocaleString('en-IN')} days`);
-      else
-        say(
-          `${Math.round(data.invested)}% invested`,
-          `${100 - Math.round(data.invested)}% in cash, to stay under the limit`,
-        );
+      const quiet = (t > 3.44 && t < 3.72) || t < 2.3 || t > 4.95;
+      note(followed, quiet || (t > 4 && t < 4.42) ? null : r.followed, beads.follow);
+      const same = r.pointed?.day === beads.follow;
+      note(pointed, r.pointed && !same && !quiet ? r.pointed : null, r.pointed?.day ?? 0);
+      const axis = step(2.24, 2.36, t) * (1 - step(2.78, 2.86, t));
+      years.forEach((el, i) => {
+        const y = axis > 0 ? r.line.years[i] : undefined;
+        put(el, y && { x: y.x, y: r.line.bottom, r: 0 });
+        el.style.opacity = axis.toFixed(2);
+        if (y) el.textContent = String(y.year);
+      });
+      const standing =
+        step(3.14, 3.24, t) * (1 - step(3.44, 3.47, t)) +
+        step(3.7, 3.73, t) * (1 - step(3.97, 4, t));
+      put(wall, standing > 0 ? { x: r.wall.x, y: r.wall.bottom, r: 0 } : null);
+      wall.style.setProperty('--up', `${((r.wall.bottom - r.wall.top) * standing).toFixed(1)}px`);
+      wall.style.setProperty('--seen', standing.toFixed(2));
+      const label = t < 3.765 ? 'Aegis forecast' : 'Bell curve forecast';
+      if (wall.textContent !== label) wall.textContent = label;
+      crash.forEach((el, i) => put(el, r.crash[i], (r.crash[i]?.r ?? 0) + 12));
+      const gap = r.rows.length ? r.rows[2].y - r.rows[0].y : 0;
+      put(head, r.rows[0], -gap * (innerWidth < innerHeight ? 0.75 : 1));
+      head.style.setProperty('--long', `${r.rows.length ? r.rows[1].x - r.rows[0].x : 0}px`);
+      rows.forEach((el, i) => {
+        const [a, b] = [r.rows[i * 2], r.rows[i * 2 + 1]];
+        put(el, a);
+        if (a) el.style.setProperty('--long', `${(b.x - a.x).toFixed(1)}px`);
+      });
     },
   });
-  await world.ready();
   page.classList.add('live');
+  beads.resize();
+  beads.wake();
+
+  const pick = () => {
+    const time = Date.parse(input.value);
+    if (Number.isNaN(time)) return;
+    beads.pick(dayOn(beads.days, time));
+  };
+  input.addEventListener('change', pick);
 
   const lenis = new Lenis({ lerp: 0.1, anchors: true });
   let tops: number[] = [];
-  const scroll = () => world.seek(chapterTime(tops, scrollY));
+  const scroll = () => beads.seek(chapterTime(tops, scrollY));
   const measure = () => {
     tops = chapters.map((c) => c.offsetTop);
     tops.push(Math.max(tops[tops.length - 1] + 1, page.scrollHeight - innerHeight));
@@ -131,14 +125,14 @@ export async function start(root: HTMLElement, onReady: () => void): Promise<() 
   watch.observe(document.body);
   addEventListener('scroll', scroll, { passive: true });
   measure();
-  onReady();
 
   return () => {
     cancelAnimationFrame(frame);
     watch.disconnect();
     removeEventListener('scroll', scroll);
+    input.removeEventListener('change', pick);
     lenis.destroy();
-    world.dispose();
+    beads.dispose();
     page.classList.remove('live', 'named', 'landed');
   };
 }

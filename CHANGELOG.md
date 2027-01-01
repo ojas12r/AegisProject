@@ -9,7 +9,7 @@
 - **Every decision is saved and can be replayed** from its exact prices, settings and versions, with a check for edited records.
 - **Luck is shown.** Each result has a 95% Sharpe range, a random-timing test and its cost before and after. The chosen rule has a deflated Sharpe ratio.
 - **The trade plan is backtested** with its sizes, stops, targets, gaps and drawdown halt.
-- **A new landing page.** One scene built from the project's own data: the five votes as a shield, and every trading day since 2000 as an arrow.
+- **A new landing page.** One bead for every trading day since 2000. Pick a day and follow it through the price, the risk forecast and the backtest. The demo and portfolio pages share the new look.
 - **Indian cost schedules** for delivery and futures, at the rates from 1 April 2026.
 
 Changed for API users: `/decision` adds `id`, `action` and `risk`. In `/walk-forward`, `aggregate.vote` is the headline result. `/backtest` reports `costs.buy_bps` and `costs.sell_bps`.

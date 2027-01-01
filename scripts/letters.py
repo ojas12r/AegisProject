@@ -1,4 +1,4 @@
-"""Take the outlines of AEGIS from the site's typeface, so the scene can stand them up as solid letters.
+"""Take the outlines of AEGIS from the site's typeface, so the beads can fill them.
 
 python scripts/letters.py (needs fonttools and brotli, and frontend/node_modules)
 """
@@ -11,13 +11,11 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 SITE = Path(__file__).resolve().parent.parent / "frontend"
-FONT = (
-    SITE / "node_modules/@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2"
-)
+FONT = SITE / "node_modules/@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2"
 
 
 def main():
-    font = instantiateVariableFont(TTFont(FONT), {"wght": 700})
+    font = instantiateVariableFont(TTFont(FONT), {"wght": 900, "wdth": 82})
     glyphs, names, em = font.getGlyphSet(), font.getBestCmap(), font["head"].unitsPerEm
     at, letters = 0, []
     for letter in "AEGIS":
@@ -37,7 +35,7 @@ def main():
         letters.append(path)
         at += glyph.width + 0.02 * em
     out = {"width": round(at / em, 4), "letters": letters}
-    (SITE / "src/world/letters.json").write_text(
+    (SITE / "src/beads/letters.json").write_text(
         json.dumps(out, separators=(",", ":")) + "\n", encoding="utf-8"
     )
 
