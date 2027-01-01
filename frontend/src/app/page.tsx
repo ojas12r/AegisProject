@@ -1,396 +1,323 @@
 import Link from 'next/link';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Lines } from '@/components/Charts';
+import type { CSSProperties, ReactNode } from 'react';
 import { Copy } from '@/components/Copy';
-import { RiskModels } from '@/components/Risk';
-import { Cutoff, Drivers, Stops, type Stop } from '@/components/Figures';
-import { Verdicts, type Example } from '@/components/Verdicts';
-import {
-  signed,
-  VERDICT,
-  type BookTest,
-  type Decision,
-  type ReplayDay,
-  type RiskCheck,
-  type Stretch,
-  type Trials,
-  type WalkForward,
-} from '@/lib/api';
-import './landing.css';
+import { Live } from '@/components/Live';
+import { Words } from '@/components/Words';
+import { MODELS, signed, type BookTest, type RiskCheck, type WalkForward } from '@/lib/api';
+import { VOICES } from '@/world/voices';
+import type { Data } from '@/world/World';
+import './field.css';
 
 const CODE = 'https://github.com/ojas12r/AegisProject';
-const LATER = 5; // sessions
-const COUNT = 'no one two three four five six seven eight nine ten'.split(' ');
-
 const load = async <T,>(name: string): Promise<T> =>
   JSON.parse(await readFile(path.join(process.cwd(), 'public/demo', name + '.json'), 'utf8'));
-
-const VOTES = [
-  ['Technical', 30, 'Momentum, trend and how stretched the price is'],
-  ['XGBoost', 25, 'Sixteen inputs, with the push from each one shown'],
-  ['LSTM', 15, 'The order of recent daily returns'],
-  ['News', 15, 'Recent headlines. With none to read, it does not vote'],
-  ['Volatility', 15, 'How rough the market is. It can stop a trade'],
-] as const;
+const count = (n: number) => n.toLocaleString('en-IN');
+const WORDS = 'none one two three four five six seven eight nine ten eleven twelve'.split(' ');
+const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 const FIXED = [
   [
-    'The published return belonged to XGBoost, not to the vote',
-    '“Aegis, +21.8%”',
-    'The vote is tested, and both are shown',
+    'The headline return',
+    'Shown as Aegis, +21.8%. It was XGBoost alone',
+    'The whole vote is tested, and XGBoost has its own line',
   ],
-  ['The vote traded on every small change', '68 times the account a year', '11 times'],
-  ['Signals were matched to prices from the wrong dates', 'Reported −17.9%', 'Reported −2.9%'],
+  ['Trading', 'On every small change, 68 times the account a year', '11 times a year'],
   [
-    'The newest five trading days were dropped',
-    'Signals a week old',
-    'Signals from the last close',
+    'The dates in the backtest',
+    'Signals were matched to prices from other days',
+    'Each signal earns the next day’s move',
   ],
-  ['A model without data still voted', '“Buy, 60%”', 'It does not vote'],
-  [
-    'The LSTM could only say sell on a rising stock',
-    'It learned prices',
-    'It learns daily returns',
-  ],
+  ['Live signals', 'A week old', 'From the last close'],
+  ['A model without data', 'Said “Buy, 60%”', 'Does not vote'],
 ];
 
-const STACK = [
-  ['Models', 'XGBoost with SHAP values, an LSTM written in NumPy'],
-  ['Risk', 'GARCH-filtered VaR and CVaR, and an exact portfolio optimiser'],
-  ['Server', 'Python, FastAPI, pandas, SQLite'],
-  ['Interface', 'Next.js, TypeScript'],
-  ['Checks', '93 backend tests and a risk model check, run on every push'],
-];
+/** Words that belong to a stretch of the scroll. Times are in chapters, as in world/path.ts. */
+function Beat({
+  from,
+  to,
+  className = '',
+  children,
+}: {
+  from: number;
+  to: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`beat ${className}`} data-from={from} data-to={to}>
+      {children}
+    </div>
+  );
+}
 
-const QUESTIONS = [
-  [
-    'Is this investment advice?',
-    'No. Aegis is a research project. It lost to buying and holding the index in its own test.',
-  ],
-  [
-    'Which stocks can it weigh?',
-    'On your computer, any symbol on Yahoo Finance, alone or in a portfolio of up to 30. The demo on this site replays recorded days of the Nifty 50.',
-  ],
-  [
-    'Does it place trades?',
-    'No. It gives a verdict, a position size, a stop and a target. You decide what to do with them.',
-  ],
-  [
-    'How were the vote weights chosen?',
-    'By hand. In the test, equal weights did about as well, so the exact numbers matter little.',
-  ],
-];
-
-/** The index change, in percent, over the next five sessions. */
-const next = (days: ReplayDay[], i: number) => (days[i + LATER].price / days[i].price - 1) * 100;
-
-function example(days: ReplayDay[], date: string, label: string): Example {
-  const i = days.findIndex((d) => d.date === date);
-  return { label, day: days[i], later: next(days, i) };
+function Chapter({ tall, still, children }: { tall: number; still: string; children: ReactNode }) {
+  return (
+    <section data-chapter className="chapter" style={{ '--tall': tall } as CSSProperties}>
+      <div className="frame">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={`/stills/${still}.webp`} alt="" loading="lazy" width="1600" height="1000" />
+        {children}
+      </div>
+    </section>
+  );
 }
 
 export default async function Home() {
-  const [replay, full, proof, risk, book, trials] = await Promise.all([
-    load<Record<Stretch, ReplayDay[]>>('replay'),
-    load<Decision[]>('days-recent'),
-    load<WalkForward>('walk-forward'),
+  const [world, risk, proof, book] = await Promise.all([
+    load<Data>('world'),
     load<RiskCheck>('risk'),
+    load<WalkForward>('walk-forward'),
     load<BookTest>('portfolio-test'),
-    load<Trials>('trials'),
   ]);
-  const { recent, covid } = replay;
+  const [used] = risk.models;
+  const bell = risk.models.find((m) => m.model === 'normal')!;
   const { vote, model, num_folds } = proof.aggregate!;
-  const filtered = risk.models[0];
   const { aegis, equal } = book.metrics;
+  const crash = used.by_year!['2020'];
+  const held = world.book.flatMap((b, i) => (b[1] ? [{ name: b[0], risk: b[2], at: i }] : []));
 
-  const examples = [
-    example(recent, '2023-04-24', 'Buy day'),
-    example(recent, '2023-02-28', 'Sell day'),
-    example(recent, '2023-07-03', 'Hold day'),
-    example(covid, '2020-03-16', 'Stopped trade'),
+  const record = [
+    [
+      signed(vote.total_return, 0),
+      `after costs, over ${num_folds} quarters it had not seen. Holding the Nifty 50 made ${signed(vote.buy_hold_return, 0)}.`,
+    ],
+    [
+      `${Math.round(vote.timing_luck * 100)}%`,
+      'of random timings do at least as well before costs, so an edge is not proven.',
+    ],
+    [
+      signed(vote.max_drawdown, 0),
+      `was its worst fall, against ${signed(vote.buy_hold_max_drawdown, 0)} for the index. It was out of the market half of the time.`,
+    ],
   ];
-  const stops: Stop[] = covid.flatMap((d, i) => {
-    if (!d.vetoed) return [];
-    const later = next(covid, i);
-    const wanted = d.balance > 0 ? 'BUY' : 'SELL';
-    return [{ date: d.date, wanted, later, right: wanted === 'BUY' ? later < 0 : later > 0 }];
-  });
-  const saved = stops.filter((s) => s.right).length;
-  const cut = recent.findIndex((d) => d.date === '2023-02-23');
 
   return (
-    <>
-      <div className="hero">
-        <header className="page nav">
-          <span className="brand">Aegis</span>
-          <nav>
-            <a href="#how">How it works</a>
-            <a href="#results">Results</a>
-            <a href="#risk">Risk</a>
-            <a href="#run">Run it</a>
-            <a href={CODE}>GitHub</a>
-          </nav>
-          <Link href="/desk" className="button white">
+    <div className="field" id="field">
+      <Live root="field" />
+      <canvas className="world" aria-hidden="true" />
+      <div className="veil" aria-hidden="true">
+        <span data-load>0</span>&nbsp;days
+      </div>
+
+      <header className="bar">
+        <a href="#top" className="brand">
+          Aegis
+        </a>
+        <nav aria-label="Site">
+          <a href="#results">Results</a>
+          <a href={CODE}>GitHub</a>
+          <Link href="/desk" className="go">
             Open the demo
           </Link>
-        </header>
-        <div className="page pitch">
-          <h1>
-            <span>Five models vote on a stock.</span> <span>You see every vote.</span>
-          </h1>
-          <div>
-            <p>
-              Aegis weighs the votes into one verdict: buy, hold or sell. You can check the reason
-              behind each vote, on any past day.
-            </p>
-            <div>
-              <Link href="/desk" className="button white">
-                Open the demo
-              </Link>
-              <a href={CODE} className="button line">
-                View the code
-              </a>
-            </div>
-          </div>
-        </div>
+        </nav>
+      </header>
+
+      <div className="reading" aria-hidden="true">
+        <b data-main />
+        <span data-side />
       </div>
-      <div className="page lift">
-        <Verdicts examples={examples} />
-      </div>
-
-      <main className="landing">
-        <section className="page" id="how">
-          <h2>What goes into a verdict</h2>
-          <ul className="weights">
-            {VOTES.map(([name, share, text]) => (
-              <li key={name} style={{ flexGrow: share }}>
-                <b>{share}%</b>
-                <span>{name}</span>
-                <p>{text}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="page pair">
-          <div>
-            <h2>Every vote gives its reason</h2>
-            <p>
-              On this day XGBoost voted buy. The bars show which inputs pushed it there, and which
-              ones argued against it.
-            </p>
-          </div>
-          <Drivers d={full.find((d) => d.as_of === '2023-04-24')!} />
-        </section>
-
-        <section className="tint">
-          <div className="page">
-            <div className="intro">
-              <h2>Go back to any day</h2>
-              <p>
-                Aegis hides every later price, trains its models again and gives the verdict it
-                would have given that evening. Each decision is saved with its prices and settings,
-                so it can be made again later and compared field by field.
-              </p>
-            </div>
-            <Cutoff points={recent} at={cut} call={VERDICT[recent[cut].call]} />
-          </div>
-        </section>
-
-        <section className="page pair flip">
-          <div>
-            <h2>In a panic, it stops trading</h2>
-            <p>
-              When volatility turns extreme, Aegis ignores the vote and stays out. In the 2020 crash
-              it overruled {COUNT[stops.length]} votes. That was right {COUNT[saved]} times. The
-              other {COUNT[stops.length - saved]} times it missed a rise.
-            </p>
-          </div>
-          <Stops stops={stops} />
-        </section>
-
-        <section className="page" id="results">
-          <div className="intro">
-            <h2>Smaller falls, smaller gains</h2>
-            <p>
-              The models learned from two years, voted through the next quarter without having seen
-              it, then moved on. This is the whole vote over {num_folds} quarters of the Nifty 50,
-              after costs.
-            </p>
-          </div>
-          <Lines
-            dates={proof.equity_curve.map((p) => p.date)}
-            unit="growth"
-            height={400}
-            series={[
-              {
-                name: 'Buy and hold',
-                color: '#6b7594',
-                values: proof.equity_curve.map((p) => p.benchmark),
-              },
-              { name: 'Aegis', color: '#1d3fd8', values: proof.equity_curve.map((p) => p.vote) },
-            ]}
-          />
-          <div className="ledger">
-            <div>
-              <h3>What it has achieved</h3>
-              <ul>
-                <li>
-                  <b>{signed(vote.total_return, 0)}</b> after costs, on data it had never seen
-                </li>
-                <li>
-                  <b>{signed(vote.max_drawdown, 0)}</b> at its worst, against{' '}
-                  {signed(vote.buy_hold_max_drawdown, 0)} for the index
-                </li>
-                <li>
-                  <b>{vote.turnover_per_year.toFixed(0)}×</b> the account traded a year. XGBoost
-                  alone trades {model.turnover_per_year.toFixed(0)}×
-                </li>
-              </ul>
-            </div>
-            <div>
-              <h3>What it has not achieved</h3>
-              <ul>
-                <li>
-                  <b>{signed(vote.buy_hold_return, 0)}</b> is what buying and holding made. Aegis
-                  did not match it
-                </li>
-                <li>
-                  <b>{Math.round(vote.timing_luck * 100)}%</b> of random timings did at least as
-                  well before costs. An edge is not proven
-                </li>
-                <li>
-                  <b>{signed(trials.chosen.total_return, 0)}</b> from 2012 to 2020, when the index
-                  made {signed(trials.buy_and_hold, 0)}
-                </li>
-              </ul>
-            </div>
-          </div>
-        </section>
-
-        <section className="tint" id="risk">
-          <div className="page">
-            <div className="intro">
-              <h2>The risk forecast has to pass a test</h2>
-              <p>
-                Before sizing a trade, Aegis forecasts how much a very bad day could cost. Four ways
-                of doing that were judged on every trading day since 2000. If the one in use fails,
-                the build stops.
-              </p>
-            </div>
-            <RiskModels models={risk.models} />
-            <p className="soft note">
-              None of them handled 2020. The best one had {filtered.by_year!['2020']} breaches that
-              year, where two or three are normal.
-            </p>
-          </div>
-        </section>
-
-        <section className="page">
-          <div className="intro">
-            <h2>A whole portfolio, with one limit on a bad day</h2>
-            <p>
-              Aegis finds the mix of stocks with the smallest loss on bad days, then holds cash
-              until the worst one day in forty stays under 2%. Over 22 years of 20 US stocks those
-              days lost {aegis.worst_days_pct.toFixed(2)}% on average. Equal amounts of each lost{' '}
-              {equal.worst_days_pct.toFixed(2)}%, and grew faster.
-            </p>
-          </div>
-          <Lines
-            dates={book.curve.map((p) => p.date)}
-            unit="times"
-            log
-            height={380}
-            series={[
-              {
-                name: 'Equal amounts',
-                color: '#6b7594',
-                values: book.curve.map((p) => p.equal),
-              },
-              { name: 'Aegis', color: '#1d3fd8', values: book.curve.map((p) => p.aegis) },
-            ]}
-          />
-          <p className="soft note">
-            Worst fall: {signed(aegis.max_drawdown, 0)} for Aegis, {signed(equal.max_drawdown, 0)}{' '}
-            for equal amounts. All 20 companies were still large in 2022, which flatters both.{' '}
-            <Link href="/portfolio">See the portfolio</Link>
+      <div className="labels" aria-hidden="true">
+        {VOICES.map(([key, name]) => (
+          <p key={key} data-ring={key} className="ring" hidden>
+            <b>{name}</b> <span />
           </p>
-        </section>
+        ))}
+        {held.map((h) => (
+          <p key={h.name} data-held data-at={h.at} className="held" hidden>
+            <b>{h.name}</b> {h.risk.toFixed(0)}%
+          </p>
+        ))}
+      </div>
 
-        <section className="page">
-          <div className="intro">
-            <h2>Mistakes found and fixed</h2>
-            <p>The first version looked finished and gave wrong answers. This is what changed.</p>
-          </div>
-          <table className="fixes">
-            <thead>
-              <tr>
-                <th>Problem</th>
-                <th>Before</th>
-                <th>Now</th>
-              </tr>
-            </thead>
-            <tbody>
-              {FIXED.map(([problem, before, now]) => (
-                <tr key={problem}>
-                  <td>{problem}</td>
-                  <td data-label="Before">{before}</td>
-                  <td data-label="Now">{now}</td>
-                </tr>
+      <main id="top">
+        <Chapter tall={170} still="front">
+          <h1 className="name">Aegis</h1>
+          <Beat from={-1} to={0.62} className="open">
+            <p>
+              Five models vote on a stock. Aegis shows every vote, and what a bad day could cost.
+            </p>
+          </Beat>
+          <Beat from={-1} to={0.3} className="cue">
+            <p>Scroll to put the shield to the test</p>
+          </Beat>
+        </Chapter>
+
+        <Chapter tall={380} still="votes">
+          <Beat from={1.1} to={1.9} className="left">
+            <Words as="h2" text="Five votes make one shield." />
+            <p className="late">
+              Each ring is as wide as its vote counts. It leans forward to buy and back to sell.
+              These are real votes, from February to April 2023.
+            </p>
+            <ul className="weights">
+              {VOICES.map(([key, name, weight]) => (
+                <li key={key}>
+                  {name} {weight * 100}%
+                </li>
               ))}
-            </tbody>
-          </table>
-        </section>
+            </ul>
+          </Beat>
+        </Chapter>
 
-        <section className="tint" id="run">
-          <div className="page pair">
-            <div>
-              <h2>Run it on your computer</h2>
-              <p>One command starts the server and the interface. The sample needs no account.</p>
-              <div className="command">
-                <code>python start.py --sample</code>
-                <Copy text="python start.py --sample" />
-              </div>
-              <p className="small">Needs Python 3.12 and Node.js 20, or newer.</p>
-            </div>
-            <dl className="stack">
-              {STACK.map(([part, text]) => (
-                <div key={part}>
-                  <dt>{part}</dt>
+        <Chapter tall={470} still="arrows">
+          <Beat from={2.14} to={2.48} className="high">
+            <Words as="h2" text="Every arrow is one trading day." />
+            <p className="late">
+              {count(used.days)} days of the Nifty 50, since 2000. On days it rose, the arrow falls
+              short. On days it fell, the arrow hits.
+            </p>
+          </Beat>
+          <Beat from={2.53} to={2.9} className="high">
+            <Words as="h2" text="Each evening, Aegis says how hard tomorrow could hit." />
+            <p className="late">
+              It forecasts the loss to expect on one day in a hundred. An arrow that beats the
+              forecast comes out of the back.
+            </p>
+          </Beat>
+        </Chapter>
+
+        <Chapter tall={470} still="behind">
+          <Beat from={3.1} to={3.35} className="behind">
+            <Words as="h2" text={`${used.breaches} came through.`} />
+            <p className="late">
+              About {used.expected.toFixed(0)} should have. A gap that small is well within chance.
+            </p>
+          </Beat>
+          <Beat from={3.39} to={3.63} className="behind">
+            <Words as="h2" text={`${capital(WORDS[crash])} of them came in 2020.`} />
+            <p className="late">
+              Two or three a year is normal. None of the four models tested handled that crash, so
+              trust the forecast least in a panic.
+            </p>
+          </Beat>
+          <Beat from={3.67} to={3.96} className="behind">
+            <Words as="h2" text={`A bell curve would have let ${bell.breaches} through.`} />
+            <p className="late">
+              That is the textbook way to measure risk. Aegis tests its own way on every change to
+              the code, and the build stops if it fails.
+            </p>
+          </Beat>
+        </Chapter>
+
+        <Chapter tall={360} still="line">
+          <Beat from={4.24} to={4.9} className="high broad">
+            <Words as="h2" text="One limit for the whole line." />
+            <p className="late">
+              With 20 stocks, the worst one day in forty may cost 2% of the account. Over 22 years
+              those days cost {aegis.worst_days_pct.toFixed(2)}%. Equal amounts of each stock cost{' '}
+              {equal.worst_days_pct.toFixed(2)}%, and grew faster. The number over each shield is
+              its share of the risk.
+            </p>
+          </Beat>
+        </Chapter>
+
+        <div data-chapter className="floor">
+          <section id="results">
+            <h2>It has not beaten the market.</h2>
+            <dl className="record">
+              {record.map(([n, text]) => (
+                <div key={n}>
+                  <dt>{n}</dt>
                   <dd>{text}</dd>
                 </div>
               ))}
             </dl>
-          </div>
-        </section>
+            <p className="note">
+              Nifty 50, August 2020 to May 2023, with costs of 0.15% each way. XGBoost alone made{' '}
+              {signed(model.total_return, 0)}.
+            </p>
+          </section>
 
-        <section className="page questions">
-          <h2>Questions</h2>
-          <div>
-            {QUESTIONS.map(([question, answer]) => (
-              <details key={question}>
-                <summary>{question}</summary>
-                <p>{answer}</p>
-              </details>
-            ))}
-          </div>
-        </section>
-      </main>
+          <section>
+            <h2>Four risk models, one in use</h2>
+            <table className="tests">
+              <thead>
+                <tr>
+                  <th scope="col">Model</th>
+                  <th scope="col">Came through</th>
+                  <th scope="col">Right number</th>
+                  <th scope="col">Not in clusters</th>
+                  <th scope="col">Bad days no worse than forecast</th>
+                </tr>
+              </thead>
+              <tbody>
+                {risk.models.map((m, i) => (
+                  <tr key={m.model}>
+                    <th scope="row">
+                      {MODELS[m.model]}
+                      {i === 0 && ', in use'}
+                    </th>
+                    <td data-label="Came through">{m.breaches}</td>
+                    {(
+                      [
+                        ['right_number', 'Right number'],
+                        ['spread_out', 'Not in clusters'],
+                        ['cvar_large_enough', 'Bad days no worse than forecast'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <td
+                        key={key}
+                        data-label={label}
+                        className={m.tests[key] < 0.05 ? 'fail' : ''}
+                      >
+                        {m.tests[key] < 0.05 ? 'Fail' : 'Pass'}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
 
-      <footer className="close">
-        <div className="page">
-          <h2>Pick a day and check the verdict</h2>
-          <Link href="/desk" className="button white">
+          <section>
+            <h2>What earlier versions got wrong</h2>
+            <table className="fixed">
+              <thead>
+                <tr>
+                  <th scope="col">What</th>
+                  <th scope="col">Then</th>
+                  <th scope="col">Now</th>
+                </tr>
+              </thead>
+              <tbody>
+                {FIXED.map(([what, then, now]) => (
+                  <tr key={what}>
+                    <th scope="row">{what}</th>
+                    <td data-label="Then">{then}</td>
+                    <td data-label="Now">{now}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+
+          <section className="run">
+            <div>
+              <h2>Run it yourself</h2>
+              <p>
+                One command starts the Python server and the site. Then any stock on Yahoo Finance
+                works, alone or in a <Link href="/portfolio">portfolio</Link>.
+              </p>
+            </div>
+            <div className="command">
+              <code>python start.py</code>
+              <Copy text="python start.py" />
+            </div>
+          </section>
+
+          <Link href="/desk" className="last">
             Open the demo
           </Link>
-          <p>
+
+          <footer>
             <span>Built by Ojas Raghav</span>
             <a href={CODE}>GitHub</a>
             <span>For research, not investment advice</span>
-          </p>
+          </footer>
         </div>
-      </footer>
-    </>
+      </main>
+    </div>
   );
 }

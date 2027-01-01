@@ -28,8 +28,8 @@ jobs = {
 for name, r in jobs.items():
     r.raise_for_status()
     (out / f"{name}.json").write_text(json.dumps(r.json(), separators=(",", ":")), encoding="utf-8")
-# These are research results over the whole history, not API answers.
-for name, source in {"risk": "risk_validation", "portfolio-test": "portfolio", "trials": "trials"}.items():
+# These two are research results over the whole history, not API answers.
+for name, source in {"risk": "risk_validation", "portfolio-test": "portfolio"}.items():
     (out / f"{name}.json").write_text(
         (ROOT / f"research/{source}.json").read_text(encoding="utf-8"), encoding="utf-8"
     )
