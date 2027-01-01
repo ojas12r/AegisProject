@@ -102,14 +102,16 @@ class XGBoostModel:
             ),
             key=lambda d: -abs(d["push"]),
         )
-        direction = "BUY" if p >= self.upper else "SELL" if p <= self.lower else "HOLD"
+        return {**self.opinion(p), "drivers": drivers[:8]}
+
+    def opinion(self, p: float) -> dict:
+        """Turns the odds of a rise into a vote. The live verdict and the walk-forward both use this."""
         return {
             "model": "xgboost",
             "available": True,
-            "direction": direction,
+            "direction": "BUY" if p >= self.upper else "SELL" if p <= self.lower else "HOLD",
             "probability_up": round(p * 100, 1),
             "stance": round(float(np.clip((p - 0.5) / 0.15, -1, 1)), 3),
-            "drivers": drivers[:8],
         }
 
 

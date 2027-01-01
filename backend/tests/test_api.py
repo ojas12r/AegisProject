@@ -34,7 +34,7 @@ def test_a_past_day_is_weighed_without_seeing_what_came_next(monkeypatch):
     monkeypatch.setattr(main, "fetcher", data_fetcher.DataFetcher("sample"))
     monkeypatch.setattr(main, "engine", main.MLEngine())
     alone = client.post("/decision", json={"ticker": "^NSEI"}).json()
-    assert alone == body
+    assert {**alone, "id": None} == {**body, "id": None}
 
 
 def test_a_day_that_has_not_happened_is_refused():
@@ -71,3 +71,42 @@ def test_rate_limit(monkeypatch):
     codes = [client.get("/market-data/^NSEI?period=6mo").status_code for _ in range(3)]
     main.hits.clear()
     assert codes == [200, 200, 429]
+
+
+def test_a_decision_reports_its_risk_and_what_a_holder_should_do():
+    body = client.post("/decision", json={"ticker": "^NSEI"}).json()
+    assert 0 < body["risk"]["long"]["var_99"] < 0.2
+    assert body["risk"]["long"]["es_975"] != body["risk"]["short"]["es_975"]
+    assert set(body["action"]) == {"if_none", "if_long", "if_short"}
+
+
+def test_a_weak_buy_is_not_worth_a_trade():
+    days = [
+        client.post("/decision", json={"ticker": "^NSEI", "as_of": d}).json()
+        for d in ("2022-07-28", "2023-04-24")
+    ]
+    for d in days:
+        assert d["risk_plan"]["tradeable"] == (d["action"]["if_none"] != "none")
+    weak = days[0]
+    assert weak["decision"]["decision"] == "BUY" and not weak["risk_plan"]["tradeable"]
+    assert "cost" in weak["risk_plan"]["reason"]
+
+
+def test_risk_endpoint_tests_the_model_on_this_stock():
+    body = client.post("/risk", json={"ticker": "^NSEI"}).json()
+    assert [m["model"] for m in body["models"]] == ["filtered", "garch_t", "historical", "normal"]
+    assert body["worst"][0]["days"] == 1
+
+
+def test_portfolio_refuses_mixed_currencies_and_unknown_names():
+    assert client.post("/portfolio", json={"tickers": ["AAPL", "TCS.NS"]}).status_code == 400
+    r = client.post("/portfolio", json={"tickers": ["AAPL", "ZZZZ"]})
+    assert r.status_code == 400 and "ZZZZ" in r.json()["detail"]
+
+
+def test_costs_can_follow_the_instrument():
+    flat, futures = (
+        client.post("/backtest", json={"ticker": "^NSEI", "instrument": i}).json()["metrics"]["cost_drag_pct"]
+        for i in ("flat", "futures")
+    )
+    assert futures < flat

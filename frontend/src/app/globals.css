@@ -546,6 +546,20 @@ td:first-child {
   color: var(--up);
   font-weight: 620;
 }
+.lose {
+  color: var(--down);
+  font-weight: 620;
+}
+.short {
+  display: none;
+}
+.note {
+  max-width: 76ch;
+  margin-top: 16px;
+}
+.spaced {
+  margin-top: 56px;
+}
 .scroll {
   overflow-x: auto;
 }
@@ -599,6 +613,80 @@ td:first-child {
 }
 .fine {
   font-size: 15px;
+}
+
+/* The portfolio */
+section.book {
+  display: block;
+  padding-block: clamp(36px, 5vw, 64px);
+}
+.book h1 {
+  margin-bottom: 20px;
+  font-size: clamp(38px, 5.6vw, 76px);
+  letter-spacing: -0.035em;
+}
+.book p {
+  margin-bottom: 8px;
+  font-size: 19px;
+}
+.desk h2 {
+  font-size: 28px;
+}
+.desk h2 + .lead,
+.desk h2 + p {
+  margin-top: 14px;
+}
+.holdings td:nth-child(n + 3) {
+  width: 32%;
+  white-space: nowrap;
+}
+.share {
+  display: inline-block;
+  width: calc(100% - 60px);
+  height: 14px;
+  vertical-align: -2px;
+  text-align: left;
+}
+.pct {
+  display: inline-block;
+  width: 60px;
+  text-align: right;
+}
+.share i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+}
+td:last-child .share i {
+  background: var(--ink);
+}
+.orders {
+  columns: 2;
+  margin-top: 12px;
+  padding: 0;
+  list-style: none;
+}
+.stocks {
+  display: grid;
+  gap: 18px;
+  justify-items: start;
+  max-width: 560px;
+  margin-top: 14px;
+}
+.stocks label {
+  width: 100%;
+  color: var(--soft);
+}
+textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid #c6cee2;
+  border-radius: 8px;
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
 }
 
 @media (max-height: 760px) and (min-width: 641px) {
@@ -681,6 +769,25 @@ td:first-child {
   }
   .tabs {
     gap: 22px;
+  }
+  .share,
+  .long {
+    display: none;
+  }
+  .short {
+    display: inline;
+  }
+  .models {
+    font-size: 15px;
+  }
+  .models th {
+    font-size: 13px;
+  }
+  .models :is(th, td) {
+    padding-inline: 4px 0;
+  }
+  .models :is(th, td):first-child {
+    padding-left: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

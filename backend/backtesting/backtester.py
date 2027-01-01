@@ -3,6 +3,8 @@
 import numpy as np
 import pandas as pd
 
+from backtesting.costs import Costs
+
 TRADING_DAYS = 252
 
 
@@ -17,17 +19,29 @@ def rule_signals(df: pd.DataFrame) -> np.ndarray:
     return np.where(score >= 2, 1.0, np.where(score <= -2, -1.0, 0.0))
 
 
-def simulate(close: pd.Series, signals, cost_bps: float = 15.0, allow_short: bool = True) -> pd.DataFrame:
-    """Row t earns signal[t-1] * return[t]; changing position at t-1 is charged on that trade's first day."""
+def simulate(close: pd.Series, signals, cost: float | Costs = 15.0, allow_short: bool = True) -> pd.DataFrame:
+    """Row t earns signal[t-1] * return[t]; changing position at t-1 is charged on that trade's first day.
+
+    cost: basis points per unit traded, or separate rates for buying and selling."""
+    cost = cost if isinstance(cost, Costs) else Costs(cost, cost)
     position = pd.Series(np.asarray(signals, dtype=float), index=close.index)
     if not allow_short:
         position = position.clip(lower=0)
     held = position.shift(1).fillna(0.0)
     market = close.pct_change().fillna(0.0)
-    turnover = held.diff().abs().fillna(held.abs())
+    change = held.diff().fillna(held)
     gross = held * market
-    cost = turnover * cost_bps / 10_000
-    return pd.DataFrame({"held": held, "market": market, "gross": gross, "cost": cost, "net": gross - cost})
+    paid = (change.clip(lower=0) * cost.buy - change.clip(upper=0) * cost.sell) / 10_000
+    return pd.DataFrame(
+        {
+            "held": held,
+            "market": market,
+            "gross": gross,
+            "cost": paid,
+            "turnover": change.abs(),
+            "net": gross - paid,
+        }
+    )
 
 
 def trades_from(sim: pd.DataFrame) -> list[dict]:
@@ -76,8 +90,7 @@ class Backtester:
         self,
         features: pd.DataFrame,
         initial_capital: float = 100_000.0,
-        transaction_cost_bps: float = 10.0,
-        slippage_bps: float = 5.0,
+        cost: Costs = Costs.flat(10, 5),
         signals=None,
         allow_short: bool = True,
     ) -> dict:
@@ -91,7 +104,7 @@ class Backtester:
         signals = rule_signals(features) if signals is None else np.asarray(signals)
         if len(signals) != len(features):
             raise ValueError("signals and features must have the same length")
-        sim = simulate(features["Close"], signals, transaction_cost_bps + slippage_bps, allow_short)
+        sim = simulate(features["Close"], signals, cost, allow_short)
         trades = trades_from(sim)
         equity, bench = (
             initial_capital * (1 + sim["net"]).cumprod(),
@@ -116,5 +129,5 @@ class Backtester:
             ],
             "trades": trades[-50:],
             "total_trades": len(trades),
-            "costs": {"commission_bps": transaction_cost_bps, "slippage_bps": slippage_bps},
+            "costs": {"buy_bps": round(cost.buy, 2), "sell_bps": round(cost.sell, 2)},
         }

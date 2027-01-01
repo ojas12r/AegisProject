@@ -1,0 +1,122 @@
+{
+ "models": [
+  {
+   "model": "filtered",
+   "days": 5860,
+   "from": "2000-01-05",
+   "to": "2023-07-27",
+   "breaches": 65,
+   "expected": 58.6,
+   "worst_250_days": 12,
+   "zone_now": "green",
+   "zone_worst": "red",
+   "tests": {
+    "right_number": 0.4089,
+    "spread_out": 0.7535,
+    "cvar_large_enough": 0.4818
+   },
+   "passed": true,
+   "after_a_breach_pct": 1.5,
+   "by_year": {
+    "2008": 2,
+    "2020": 12
+   }
+  },
+  {
+   "model": "garch_t",
+   "days": 5860,
+   "from": "2000-01-05",
+   "to": "2023-07-27",
+   "breaches": 71,
+   "expected": 58.6,
+   "worst_250_days": 13,
+   "zone_now": "green",
+   "zone_worst": "red",
+   "tests": {
+    "right_number": 0.1151,
+    "spread_out": 0.8819,
+    "cvar_large_enough": 0.0505
+   },
+   "passed": true,
+   "after_a_breach_pct": 1.4,
+   "by_year": {
+    "2008": 4,
+    "2020": 13
+   }
+  },
+  {
+   "model": "historical",
+   "days": 5860,
+   "from": "2000-01-05",
+   "to": "2023-07-27",
+   "breaches": 71,
+   "expected": 58.6,
+   "worst_250_days": 17,
+   "zone_now": "green",
+   "zone_worst": "red",
+   "tests": {
+    "right_number": 0.1151,
+    "spread_out": 0.0,
+    "cvar_large_enough": 0.1915
+   },
+   "passed": false,
+   "after_a_breach_pct": 15.5,
+   "by_year": {
+    "2008": 13,
+    "2020": 17
+   }
+  },
+  {
+   "model": "normal",
+   "days": 5860,
+   "from": "2000-01-05",
+   "to": "2023-07-27",
+   "breaches": 116,
+   "expected": 58.6,
+   "worst_250_days": 14,
+   "zone_now": "green",
+   "zone_worst": "red",
+   "tests": {
+    "right_number": 0.0,
+    "spread_out": 0.0,
+    "cvar_large_enough": 0.0
+   },
+   "passed": false,
+   "after_a_breach_pct": 11.2,
+   "by_year": {
+    "2008": 11,
+    "2020": 11
+   }
+  }
+ ],
+ "worst": [
+  {
+   "days": 1,
+   "from": "2020-03-23",
+   "to": "2020-03-23",
+   "return_pct": -12.98
+  },
+  {
+   "days": 5,
+   "from": "2004-05-11",
+   "to": "2004-05-17",
+   "return_pct": -21.5
+  },
+  {
+   "days": 21,
+   "from": "2008-09-25",
+   "to": "2008-10-27",
+   "return_pct": -39.34
+  }
+ ],
+ "crises": [
+  {
+   "name": "2008 crash",
+   "return_pct": -40.3
+  },
+  {
+   "name": "Covid crash, 2020",
+   "return_pct": -37.24
+  }
+ ]
+}

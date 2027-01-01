@@ -17,6 +17,7 @@ TICKER = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^]{0,14}$")
 PERIOD_DAYS = {"6mo": 183, "1y": 365, "2y": 730, "5y": 1826}
 WARMUP_DAYS = 330  # calendar days fetched before the period so SMA-200 is valid on day one
 SAMPLE = Path(__file__).with_name("sample_nifty50.csv")
+SAMPLE_STOCKS = Path(__file__).with_name("sample_stocks.csv.gz")
 
 
 class BadRequest(ValueError):
@@ -53,6 +54,19 @@ def sample_prices() -> pd.DataFrame:
     """Recorded Nifty 50 history (Nov 1995 to Jul 2023), used for tests and the offline demo."""
     df = pd.read_csv(SAMPLE, parse_dates=["Date"], index_col="Date")
     return df
+
+
+def sample_stocks() -> pd.DataFrame:
+    """Adjusted closes of 20 large US stocks, 1998 to 2022, from the skfolio package (BSD 3-Clause).
+
+    All 20 were still large in 2022, so any backtest on them looks better than it would have felt."""
+    return pd.read_csv(SAMPLE_STOCKS, parse_dates=["Date"], index_col="Date")
+
+
+def market_of(ticker: str) -> str:
+    """Yahoo marks the exchange with a suffix. NSE and BSE both trade in rupees."""
+    suffix = ticker.rpartition(".")[2] if "." in ticker else ""
+    return "IN" if suffix in ("NS", "BO") else suffix
 
 
 class DataFetcher:
@@ -100,6 +114,20 @@ class DataFetcher:
         df.index = df.index.tz_localize(None).normalize()
         df.index.name = "Date"
         return df[~df.index.duplicated(keep="last")], start
+
+    async def closes(self, tickers: list[str], as_of: date | None = None) -> pd.DataFrame:
+        """Closing prices of several stocks on the days that all of them traded."""
+        names = list(dict.fromkeys(clean_ticker(t) for t in tickers))
+        if len({market_of(n) for n in names}) > 1:
+            raise BadRequest("Choose stocks from one market, so that they share a currency.")
+        if self.source == "sample":
+            table = sample_stocks()
+            missing = [n for n in names if n not in table]
+            if missing:
+                raise BadRequest(f"The sample does not have {', '.join(missing)}. It has {', '.join(table)}.")
+            return table[names].loc[: as_of and str(as_of)]
+        frames = await asyncio.gather(*(self.fetch(n, "5y", as_of) for n in names))
+        return pd.concat({n: f["Close"] for n, (f, _) in zip(names, frames, strict=True)}, axis=1).dropna()
 
     async def fetch_news(self, ticker: str, limit: int = 10) -> list[dict]:
         """Recent headlines. An empty list means "no news signal", never an invented one."""

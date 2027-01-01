@@ -1,7 +1,5 @@
 """Runs the three agents, then weighs their votes together with the two models."""
 
-import asyncio
-
 import numpy as np
 import pandas as pd
 
@@ -19,18 +17,12 @@ class Panel:
         self.sentiment = SentimentAgent()
         self.volatility = VolatilityAgent()
 
-    async def run(
-        self,
-        features_df: pd.DataFrame,
-        news_headlines: list | None = None,
-    ) -> dict:
-        t_result, s_result, v_result = await asyncio.gather(
-            asyncio.to_thread(self.technical.analyze, features_df),
-            asyncio.to_thread(self.sentiment.analyze, features_df, news_headlines),
-            asyncio.to_thread(self.volatility.analyze, features_df),
-        )
-
-        return {"technical": t_result, "sentiment": s_result, "volatility": v_result}
+    def analyze(self, features_df: pd.DataFrame, news_headlines: list | None = None) -> dict:
+        return {
+            "technical": self.technical.analyze(features_df),
+            "sentiment": self.sentiment.analyze(features_df, news_headlines),
+            "volatility": self.volatility.analyze(features_df),
+        }
 
     def decide(self, predictions: dict, analysis: dict) -> dict:
         """Weigh every voice that has an opinion. Voices without data abstain and their weight is

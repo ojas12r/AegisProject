@@ -11,6 +11,7 @@ jobs:
       - run: pip install -r backend/requirements-dev.txt
       - run: python -m pytest -q
         working-directory: backend
+      - run: python scripts/validate_risk.py --check # the build stops if the risk model in use fails
   frontend:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend } }
