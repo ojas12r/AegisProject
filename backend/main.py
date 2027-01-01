@@ -3,32 +3,47 @@
 import asyncio
 import logging
 import os
+import platform
 import time
 from collections import defaultdict, deque
+from dataclasses import asdict
 from datetime import date
+from importlib.metadata import version
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
+import pandas as pd
 from agents.panel import Panel
+from agents.policy import Policy
+from audit.store import Store, differences
 from backtesting.backtester import Backtester
+from backtesting.costs import resolve
 from backtesting.walk_forward import WalkForwardValidator
 from data.data_fetcher import BadRequest, DataFetcher
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from features.feature_engineer import FeatureEngineer
 from models.ml_engine import MLEngine
+from portfolio.book import LIMITS, build
 from pydantic import BaseModel, Field
 from risk.risk_manager import RiskManager
+from risk.stress import crises, worst_windows
+from risk.validation import validate
+from risk.var_engine import MODELS, TooLittleHistory, fit_garch, forecast
+from risk.var_engine import WINDOW as RISK_DAYS
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aegis")
 
 Period = Literal["6mo", "1y", "2y", "5y"]
+Instrument = Literal["flat", "delivery", "futures"]
+VERSION = "3.0.0"
 TRAIN_PERIOD = "5y"  # models always learn from five years, whatever range the chart shows
 
 app = FastAPI(
-    title="Aegis", version="2.0.0", description="Explainable trading research. Not investment advice."
+    title="Aegis", version=VERSION, description="Explainable trading research. Not investment advice."
 )
 app.add_middleware(
     CORSMiddleware,
@@ -40,7 +55,8 @@ app.add_middleware(
 )
 
 engine, panel, fetcher = MLEngine(), Panel(), DataFetcher()
-engineer, backtester, risk = FeatureEngineer(), Backtester(), RiskManager()
+engineer, backtester, risk, policy = FeatureEngineer(), Backtester(), RiskManager(), Policy()
+store = Store(os.getenv("AEGIS_DB", Path(__file__).with_name("aegis.db")))
 
 # Per-client sliding window. In-process: put a shared store behind it before running several workers.
 LIMIT, WINDOW = int(os.getenv("AEGIS_RATE_LIMIT", "60")), 60.0
@@ -86,48 +102,148 @@ class DecisionAsk(Ask):
     open_risk_pct: float = Field(0, ge=0, le=1)
 
 
-class BacktestAsk(Ask):
-    period: Period = "2y"
-    initial_capital: float = Field(100_000, gt=0, le=1e12)
+class CostAsk(Ask):
     transaction_cost_bps: float = Field(10, ge=0, le=500)
     slippage_bps: float = Field(5, ge=0, le=500)
+    instrument: Instrument = "flat"  # "delivery" and "futures" use the Indian tax and fee schedules
+
+    def costs(self):
+        return resolve(self.instrument, self.transaction_cost_bps, self.slippage_bps)
+
+
+class BacktestAsk(CostAsk):
+    period: Period = "2y"
+    initial_capital: float = Field(100_000, gt=0, le=1e12)
     allow_short: bool = True
 
 
-class WalkAsk(Ask):
+class WalkAsk(CostAsk):
     period: Period = "5y"
     train_window: int = Field(504, ge=200, le=1500)
     test_window: int = Field(63, ge=20, le=252)
-    transaction_cost_bps: float = Field(10, ge=0, le=500)
-    slippage_bps: float = Field(5, ge=0, le=500)
 
 
-async def load(ticker: str, period: str, as_of: date | None = None):
+class PortfolioAsk(BaseModel):
+    tickers: list[str] = Field(min_length=2, max_length=30)
+    equity: float = Field(1_000_000, gt=0, le=1e12)
+    holdings: dict[str, float] = {}  # shares already owned
+    as_of: date | None = None
+
+
+def not_future(as_of: date | None):
     if as_of and as_of > date.today():
         raise BadRequest("That day has not happened yet.")
-    raw, start = await fetcher.fetch(ticker, period, as_of)
-    features = await asyncio.to_thread(engineer.compute_all, raw)
+
+
+def prepare(raw: pd.DataFrame, start) -> pd.DataFrame:
+    features = engineer.compute_all(raw)
     features = features[features.index >= start]
     if len(features) < 30:
         raise BadRequest("Too little history for this symbol. Try a longer period.")
     return features
 
 
+async def load(ticker: str, period: str, as_of: date | None = None):
+    not_future(as_of)
+    raw, start = await fetcher.fetch(ticker, period, as_of)
+    return await asyncio.to_thread(prepare, raw, start)
+
+
 async def no_news() -> list:
     return []
 
 
-async def judge(ticker: str, as_of: date | None = None) -> tuple:
+async def inputs(ticker: str, as_of: date | None = None) -> tuple:
+    """Everything a verdict depends on that comes from outside."""
+    not_future(as_of)
     # The news feed only has today's headlines, so for a past day that voice abstains.
     past = as_of is not None and as_of < date.today()
-    features, news = await asyncio.gather(
-        load(ticker, TRAIN_PERIOD, as_of), no_news() if past else fetcher.fetch_news(ticker)
+    (raw, start), news = await asyncio.gather(
+        fetcher.fetch(ticker, TRAIN_PERIOD, as_of), no_news() if past else fetcher.fetch_news(ticker)
     )
-    predictions, analysis = await asyncio.gather(
-        asyncio.to_thread(engine.predict, features, ticker.upper()),
-        panel.run(features, news),
+    return raw, start, news
+
+
+def measure(raw: pd.DataFrame) -> dict:
+    """Tomorrow's VaR and CVaR for a long and for a short position."""
+    returns = raw["Close"].pct_change().dropna().to_numpy()[-RISK_DAYS:]
+    try:
+        if len(returns) and returns.std() == 0:
+            params = None
+        else:
+            forecast(returns, model="historical")  # refuses a short history before the slower fit
+            params = fit_garch(returns)
+        long, short = (forecast(returns, side, params=params) for side in (1, -1))
+    except TooLittleHistory as err:
+        return {"available": False, "reason": str(err)}
+    return {"available": True, "long": long.as_dict(), "short": short.as_dict()}
+
+
+def decide(ask: dict, raw: pd.DataFrame, start, news: list, models: MLEngine) -> dict:
+    """The whole decision, from saved inputs to the answer. It reads no clock, no network and no stored state."""
+    features = prepare(raw, pd.Timestamp(start))
+    predictions = models.predict(features, ask["ticker"].upper())
+    analysis = panel.analyze(features, news)
+    verdict = panel.decide(predictions, analysis)
+    danger = measure(raw)
+    action = policy.advice(verdict["balance"], verdict["regime"] == "EXTREME_VOLATILITY")
+
+    last, side = features.iloc[-1], action["if_none"]
+    if side == "none" and verdict["decision"] != "HOLD":
+        plan = risk.no_trade("No new trade: the vote is not strong enough to be worth the cost of trading")
+    else:
+        plan = risk.size_position(
+            equity=ask["equity"],
+            price=float(last["Close"]),
+            atr=float(last["ATR"]),
+            direction={"long": "BUY", "short": "SELL", "none": "HOLD"}[side],
+            confidence=verdict["conviction"],
+            current_drawdown=ask["current_drawdown"],
+            open_risk_pct=ask["open_risk_pct"],
+            cvar=danger[side]["es_975"] if danger["available"] and side != "none" else None,
+        )
+    return clean(
+        {
+            "ticker": ask["ticker"].upper(),
+            "as_of": str(features.index[-1].date()),
+            "price": round(float(last["Close"]), 2),
+            "change_pct": round(float(features["Close"].pct_change().iloc[-1] * 100), 2),
+            "month_pct": round(float(last["Momentum_20"] * 100), 2),
+            "decision": verdict,
+            "action": action,
+            "predictions": predictions,
+            "analysis": analysis,
+            "risk": danger,
+            "risk_plan": plan,
+        }
     )
-    return features, predictions, analysis, panel.decide(predictions, analysis)
+
+
+def verdict_on(ticker: str, day: str) -> dict:
+    """One past day, without saving it. The research scripts use this."""
+    ask = DecisionAsk(ticker=ticker, as_of=day)
+    raw, start, news = asyncio.run(inputs(ticker, ask.as_of))
+    return decide(ask.model_dump(mode="json"), raw, start, news, engine)
+
+
+def settings() -> dict:
+    return {
+        "weights": dict(panel.WEIGHTS),
+        "act": panel.ACT,
+        "policy": asdict(policy),
+        "risk": asdict(risk.config),
+        "limits": asdict(LIMITS),
+    }
+
+
+def versions() -> dict:
+    names = ("numpy", "pandas", "scipy", "xgboost", "arch", "vaderSentiment")
+    return {"aegis": VERSION, "python": platform.python_version(), **{n: version(n) for n in names}}
+
+
+async def keep(kind: str, ask: dict, prices: pd.DataFrame, extra: dict, result: dict) -> dict:
+    key = await asyncio.to_thread(store.save, kind, ask, prices, extra, settings(), versions(), result)
+    return {"id": key, **result}
 
 
 @app.get("/")
@@ -142,29 +258,86 @@ async def health():
 
 @app.post("/decision")
 async def decision(ask: DecisionAsk):
-    features, predictions, analysis, verdict = await judge(ask.ticker, ask.as_of)
-    last = features.iloc[-1]
-    plan = risk.size_position(
-        equity=ask.equity,
-        price=float(last["Close"]),
-        atr=float(last["ATR"]),
-        direction=verdict["decision"],
-        confidence=verdict["conviction"],
-        current_drawdown=ask.current_drawdown,
-        open_risk_pct=ask.open_risk_pct,
-    )
-    return clean(
-        {
+    raw, start, news = await inputs(ask.ticker, ask.as_of)
+    question = ask.model_dump(mode="json")
+    result = await asyncio.to_thread(decide, question, raw, start, news, engine)
+    return await keep("decision", question, raw, {"start": str(start), "news": news}, result)
+
+
+@app.post("/portfolio")
+async def portfolio(ask: PortfolioAsk):
+    """Target weights with the smallest CVaR, the risk of each holding, limits, and the orders to get there."""
+    not_future(ask.as_of)
+    question = ask.model_dump(mode="json")
+    closes = await fetcher.closes(ask.tickers, ask.as_of)
+    unknown = set(ask.holdings) - set(closes)
+    if unknown:
+        raise BadRequest(f"{', '.join(sorted(unknown))} is held but not in the list of stocks.")
+    result = clean(await asyncio.to_thread(build, closes, ask.equity, ask.holdings))
+    return await keep("portfolio", question, closes, {}, result)
+
+
+@app.get("/decisions")
+async def decisions(limit: int = Query(50, ge=1, le=200)):
+    return {"rows": await asyncio.to_thread(store.latest, limit)}
+
+
+@app.get("/decisions/check")
+async def check_decisions():
+    """Recompute every fingerprint, to show whether an old record was edited."""
+    return await asyncio.to_thread(store.check)
+
+
+@app.get("/decisions/{key}")
+async def saved_decision(key: str):
+    record = await asyncio.to_thread(store.get, key)
+    if record is None:
+        raise HTTPException(404, "There is no decision with this id.")
+    return record
+
+
+@app.post("/decisions/{key}/replay")
+async def replay(key: str):
+    """Make the decision again from its saved inputs, with fresh models, and compare every field."""
+    record = await saved_decision(key)
+    ask, given = record["ask"], record["inputs"]
+    prices = await asyncio.to_thread(store.prices, given["prices"])
+    if record["kind"] == "decision":
+        job = (decide, ask, prices, given["start"], given["news"], MLEngine())
+        again = await asyncio.to_thread(*job)
+    else:
+        again = clean(await asyncio.to_thread(build, prices, ask["equity"], ask["holdings"]))
+    found = differences(record["result"], again)
+    now = {"settings": settings(), "versions": versions()}
+    return {
+        "id": key,
+        "same": not found,
+        "differences": found[:50],
+        "changed_since": [k for k in now if record[k] != now[k]],
+    }
+
+
+@app.post("/risk")
+async def risk_check(ask: Ask):
+    """Tomorrow's risk for one stock, and how four risk models have done on it."""
+    raw, _ = await fetcher.fetch(ask.ticker, TRAIN_PERIOD)
+    returns = raw["Close"].pct_change().dropna()
+
+    def work():
+        models = [validate(returns, m) for m in MODELS] if len(returns) >= RISK_DAYS + 250 else []
+        return {
             "ticker": ask.ticker.upper(),
-            "as_of": str(features.index[-1].date()),
-            "price": round(float(last["Close"]), 2),
-            "change_pct": round(float(features["Close"].pct_change().iloc[-1] * 100), 2),
-            "decision": verdict,
-            "predictions": predictions,
-            "analysis": analysis,
-            "risk_plan": plan,
+            "as_of": str(raw.index[-1].date()),
+            "forecast": measure(raw),
+            "models": models,
+            "note": None
+            if models
+            else f"Testing the models needs {RISK_DAYS + 250} days. This has {len(returns)}.",
+            "worst": worst_windows(returns),
+            "crises": crises(returns),
         }
-    )
+
+    return clean(await asyncio.to_thread(work))
 
 
 @app.get("/scan")
@@ -178,14 +351,17 @@ async def scan(tickers: str = Query(..., max_length=200)):
     async def one(name):
         async with gate:
             try:
-                f, _, _, v = await judge(name)
+                given = await inputs(name)
+                ask = DecisionAsk(ticker=name).model_dump(mode="json")
+                d = await asyncio.to_thread(decide, ask, *given, engine)
+                v = d["decision"]
                 return {
                     "ticker": name,
-                    "price": round(float(f["Close"].iloc[-1]), 2),
+                    "price": d["price"],
                     "score": v["score"],
                     "decision": v["decision"],
                     "agreement": v["agreement"],
-                    "month_pct": round(float(f["Momentum_20"].iloc[-1] * 100), 2),
+                    "month_pct": d["month_pct"],
                 }
             except BadRequest as err:
                 return {"ticker": name, "error": str(err)}
@@ -198,13 +374,7 @@ async def scan(tickers: str = Query(..., max_length=200)):
 async def backtest(ask: BacktestAsk):
     features = await load(ask.ticker, ask.period)
     result = await asyncio.to_thread(
-        backtester.run,
-        features,
-        ask.initial_capital,
-        ask.transaction_cost_bps,
-        ask.slippage_bps,
-        None,
-        ask.allow_short,
+        backtester.run, features, ask.initial_capital, ask.costs(), None, ask.allow_short
     )
     return clean({"ticker": ask.ticker.upper(), "period": ask.period, **result})
 
@@ -212,9 +382,7 @@ async def backtest(ask: BacktestAsk):
 @app.post("/walk-forward")
 async def walk_forward(ask: WalkAsk):
     features = await load(ask.ticker, ask.period)
-    check = WalkForwardValidator(
-        ask.train_window, ask.test_window, ask.transaction_cost_bps, ask.slippage_bps
-    )
+    check = WalkForwardValidator(ask.train_window, ask.test_window, cost=ask.costs(), policy=policy)
     return clean(await asyncio.to_thread(check.run, features, ask.ticker.upper()))
 
 

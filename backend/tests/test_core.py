@@ -85,7 +85,7 @@ def test_walk_forward_trains_only_on_the_past(features):
 
 # Accounting -------------------------------------------------------------------------------------
 def test_costs_are_charged_per_unit_traded():
-    sim = simulate(days([100] * 5), [1, -1, 0, 0, 0], cost_bps=10)
+    sim = simulate(days([100] * 5), [1, -1, 0, 0, 0], cost=10)
     assert sim["cost"].tolist() == pytest.approx([0, 0.001, 0.002, 0.001, 0])
 
 
@@ -133,15 +133,15 @@ def test_extreme_volatility_vetoes():
 # Risk, inputs, cache ----------------------------------------------------------------------------
 def test_position_respects_every_cap():
     r = RiskManager()
-    plan = r.size_position(100_000, 100, 0.1, "BUY", 100)
+    plan = r.size_position(100_000, 100, 0.1, "BUY", 100, cvar=0.02)
     assert plan["position_pct_of_equity"] <= 25
-    plan = r.size_position(100_000, 100, 5, "SELL", 100)
+    plan = r.size_position(100_000, 100, 5, "SELL", 100, cvar=0.02)
     assert (
         plan["risk_amount"] == pytest.approx(1000)
         and plan["stop_loss_price"] > 100 > plan["take_profit_price"]
     )
-    assert not r.size_position(100_000, 100, 5, "BUY", 100, current_drawdown=0.25)["tradeable"]
-    assert not r.size_position(100_000, 100, 5, "BUY", 100, open_risk_pct=0.06)["tradeable"]
+    assert not r.size_position(100_000, 100, 5, "BUY", 100, current_drawdown=0.25, cvar=0.02)["tradeable"]
+    assert not r.size_position(100_000, 100, 5, "BUY", 100, open_risk_pct=0.06, cvar=0.02)["tradeable"]
 
 
 @pytest.mark.parametrize("bad", ["", "A B", "../etc", "<script>", "X" * 40])
