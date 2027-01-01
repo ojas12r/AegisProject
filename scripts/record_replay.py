@@ -30,27 +30,6 @@ def weigh(day: str) -> dict:
     return body
 
 
-def brief(d: dict) -> dict:
-    """What the home page needs. The desk loads the full answers."""
-    call, models, agents = d["decision"], d["predictions"], d["analysis"]
-    return {
-        "date": d["as_of"],
-        "price": d["price"],
-        "call": call["decision"],
-        "balance": call["balance"],
-        "vetoed": call["vetoed_by_volatility"],
-        "extreme": call["regime"] == "EXTREME_VOLATILITY",
-        "voices": {
-            v["name"]: [v["stance"], v["effective_weight"]] for v in call["voices"] if not v["abstained"]
-        },
-        "technical": agents["technical"]["reasoning"][:2],
-        "odds": models["xgboost"].get("probability_up"),
-        "drivers": [x["feature"] for x in models["xgboost"].get("drivers", [])[:2]],
-        "forecast": models["lstm"].get("change_5d_pct"),
-        "volatility": agents["volatility"]["reasoning"][0],
-    }
-
-
 def save(name: str, data) -> None:
     path = out / f"{name}.json"
     path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
@@ -58,11 +37,8 @@ def save(name: str, data) -> None:
 
 
 if __name__ == "__main__":
-    short = {}
     with ProcessPoolExecutor() as pool:
         for name, (start, end) in STRETCHES.items():
             days = [str(d.date()) for d in sample_prices().loc[start:end].index]
             full = list(pool.map(weigh, days, chunksize=4))
-            short[name] = [brief(d) for d in full]
             save(f"days-{name}", full)
-    save("replay", short)

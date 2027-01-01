@@ -1,4 +1,4 @@
-import { ACT, signed, type Call, type ReplayDay } from './api';
+import { ACT, type Call } from './api';
 
 export function lean(balance: number, call: Call, vetoed: boolean) {
   if (vetoed) return 'The votes said trade. Extreme volatility stopped it.';
@@ -7,31 +7,6 @@ export function lean(balance: number, call: Call, vetoed: boolean) {
   return call === 'HOLD'
     ? `The votes lean toward ${side}, but not enough to act.`
     : `The votes lean toward ${side}.`;
-}
-
-/** Feature names start with a capital in the data. Keep it only for names such as RSI and MACD. */
-const inline = (name: string) => name.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase());
-
-export function reason(voice: string, d: ReplayDay): string {
-  switch (voice) {
-    case 'technical':
-      return d.technical.join(' ');
-    case 'xgboost':
-      return `XGBoost puts the chance of a rise tomorrow at ${d.odds}%. What moved it most: ${d.drivers.map(inline).join(', then ')}.`;
-    case 'lstm':
-      return `LSTM expects ${signed(d.forecast ?? 0, 2) || '0%'} over the next five sessions.`;
-    default: {
-      if (d.extreme) return d.volatility;
-      const stance = d.voices.volatility[0];
-      return `${d.volatility} ${
-        stance > 0
-          ? 'The last five sessions rose, so it votes buy.'
-          : stance < 0
-            ? 'The last five sessions fell, so it votes sell.'
-            : 'It takes no side today.'
-      }`;
-    }
-  }
 }
 
 /** The same rule the backend uses, so a moved vote gets the answer the panel would have given. */

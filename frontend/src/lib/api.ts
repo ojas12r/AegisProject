@@ -180,14 +180,6 @@ export type BookTest = {
   metrics: { aegis: BookResult; equal: BookResult };
   curve: { date: string; aegis: number; equal: number }[];
 };
-/** How the trading rule was chosen: every variant scored on 2012 to 2020, then one look at later years. */
-export type Trials = {
-  chosen: Tested;
-  buy_and_hold: number;
-  before: Tested;
-  unseen: { chosen: Tested; before: Tested; buy_and_hold: number };
-  trials: unknown[];
-};
 export type Bar = {
   Date: string;
   Open: number;
@@ -211,21 +203,6 @@ export type ScanRow = {
 };
 
 export type Stretch = 'recent' | 'covid';
-/** One recorded day, cut down to what the home page shows. Made by scripts/record_replay.py. */
-export type ReplayDay = {
-  date: string;
-  price: number;
-  call: Call;
-  balance: number;
-  vetoed: boolean;
-  extreme: boolean;
-  voices: Record<string, [stance: number, weight: number]>;
-  technical: string[];
-  odds?: number;
-  drivers: string[];
-  forecast?: number;
-  volatility: string;
-};
 export const STRETCHES: Record<Stretch, string> = {
   recent: 'Jul 2022 to Jul 2023',
   covid: 'Covid crash, 2020',
