@@ -29,15 +29,15 @@ export function sky(shared: Shared) {
           vec3 d = normalize(vDir);
           vec3 c = skyColor(d);
           vec2 at = d.xz / (abs(d.y) + .22);
-          float cloud = fbm(at * 1.1 + uTime * .006) * fbm(at * 2.6 - uTime * .009 + 9.);
           float where_ = smoothstep(.01, .10, d.y) * smoothstep(.95, .2, d.y);
+          float cloud = where_ > 0. ? fbm(at * 1.1 + uTime * .006) * fbm(at * 2.6 - uTime * .009 + 9.) : 0.;
           c = mix(c, c * 1.25 + mix(vec3(.07, .09, .13), vec3(.010, .014, .045), uDusk), smoothstep(.14, .42, cloud) * where_ * .8);
           gl_FragColor = vec4(c, 1.);
         }`,
     }),
   );
   mesh.frustumCulled = false;
-  mesh.renderOrder = -1;
+  mesh.renderOrder = 2; // last, so only the sky that shows is worked out
   return mesh;
 }
 

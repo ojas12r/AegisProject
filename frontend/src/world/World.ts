@@ -17,7 +17,6 @@ import {
   type ShaderMaterial,
 } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -25,6 +24,7 @@ import { dust, name, NAME, sky } from './air.ts';
 import { arrows, FLIGHT, landings } from './arrows.ts';
 import { yearOf } from './days.ts';
 import { CENTRE, NOISE } from './glsl.ts';
+import { Pace } from './pace.ts';
 import { apart, bell, daysSeen, dusk, eyeAt, lookAt, pick, votesSeen, wall } from './path.ts';
 import { domeAt, ground, line, RINGS, shield, type Held, type Shared } from './shield.ts';
 import { step } from './timeline.ts';
@@ -90,11 +90,7 @@ export class World {
   private lean = new Vector2();
   private frame = 0;
   private last = 0;
-  private level: number;
-  private settled = false;
-  private before = 0;
-  private sum = 0;
-  private frames = 0;
+  private pace: Pace;
   private ratio: number;
   private drawn = 0;
   private narrow = false;
@@ -115,8 +111,9 @@ export class World {
     const gl = r.getContext();
     const card = gl.getExtension('WEBGL_debug_renderer_info');
     const chip = card ? String(gl.getParameter(card.UNMASKED_RENDERER_WEBGL)) : '';
-    this.level = touch || SMALL.test(chip) ? 2 : 0;
-    this.ratio = Math.min(devicePixelRatio, LEVELS[this.level].ratio);
+    const level = touch || SMALL.test(chip) ? 2 : 0;
+    this.pace = new Pace(level, LEVELS.length - 1);
+    this.ratio = Math.min(devicePixelRatio, LEVELS[level].ratio);
     r.toneMapping = NeutralToneMapping;
     this.shared = {
       uTime: { value: 0 },
@@ -127,13 +124,13 @@ export class World {
 
     const target = new WebGLRenderTarget(1, 1, {
       type: HalfFloatType,
-      samples: LEVELS[this.level].samples,
+      samples: LEVELS[level].samples,
     });
     this.composer = new EffectComposer(r, target);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new Vector2(1, 1), 0.2, 0.35, 0.95);
     this.composer.addPass(this.bloom);
-    this.composer.addPass(new OutputPass());
+    // The last pass also does the tone mapping and colour, which three.js adds for what goes to the screen.
     this.lens = new ShaderPass({
       uniforms: { tDiffuse: { value: null }, uTime: this.shared.uTime, uAspect: { value: 1 } },
       vertexShader:
@@ -142,7 +139,10 @@ export class World {
         void main() {
           vec2 q = (vUv - .5) * vec2(uAspect, 1.);
           vec3 c = texture2D(tDiffuse, vUv).rgb;
-          c *= 1. - smoothstep(.2, 1.3, dot(q, q)) * .3;
+          gl_FragColor = vec4(c, 1.);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          c = gl_FragColor.rgb * (1. - smoothstep(.2, 1.3, dot(q, q)) * .3);
           c += (hash(gl_FragCoord.xy + fract(uTime) * 61.) - .5) * .022;
           gl_FragColor = vec4(c, 1.);
         }`,
@@ -202,7 +202,7 @@ export class World {
     this.renderer.setSize(this.width, this.height, false);
     this.composer.setPixelRatio(this.ratio);
     this.composer.setSize(this.width, this.height);
-    const glow = LEVELS[this.level].bloom * this.ratio;
+    const glow = LEVELS[this.pace.level].bloom * this.ratio;
     this.bloom.setSize(this.width * glow, this.height * glow);
     this.camera.aspect = this.width / this.height;
     this.camera.fov = this.narrow ? 48 : 34;
@@ -243,33 +243,18 @@ export class World {
     this.shared.uTime.value += dt;
     this.time += (this.goal - this.time) * (1 - Math.exp(-dt * 7));
     this.lean.lerp(this.pointer, 1 - Math.exp(-dt * 2.4));
-    this.adapt(dt);
     // Under the last section the page covers the scene, so there is nothing to draw.
-    if (this.time < 5.6 || this.goal < 5.6) this.draw();
+    if (this.time < 5.6 || this.goal < 5.6) {
+      if (this.pace.frame(dt)) this.setLevel();
+      this.draw();
+    }
     this.frame = requestAnimationFrame(this.tick);
   };
 
-  /** Step down when frames are slow. Step back if that did not help: then the limit is elsewhere. */
-  private adapt(dt: number) {
-    if (this.settled || dt >= 0.1) return;
-    this.sum += dt;
-    if (++this.frames < 45) return;
-    const mean = this.sum / this.frames;
-    this.sum = this.frames = 0;
-    if (this.before && mean > this.before * 0.92) {
-      this.settled = true;
-      this.setLevel(this.level - 1);
-    } else if (mean > 1 / 48 && this.level < LEVELS.length - 1) {
-      this.before = mean;
-      this.setLevel(this.level + 1);
-    } else this.before = 0;
-  }
-
-  private setLevel(level: number) {
-    this.level = level;
-    this.ratio = Math.min(devicePixelRatio, LEVELS[level].ratio);
+  private setLevel() {
+    this.ratio = Math.min(devicePixelRatio, LEVELS[this.pace.level].ratio);
     for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) {
-      t.samples = LEVELS[level].samples;
+      t.samples = LEVELS[this.pace.level].samples;
       t.dispose();
     }
     this.drawn = 0;

@@ -15,6 +15,19 @@ float fbm(vec2 p) {
   float v = 0., a = .5;
   for (int i = 0; i < 4; i++) { v += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= .5; }
   return v;
+}
+// The same noise with its slope: value, then d/dx and d/dy. One look at the noise instead of three.
+vec3 noised(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3. - 2. * f), du = 6. * f * (1. - f);
+  float a = hash(i), b = hash(i + vec2(1, 0)), c = hash(i + vec2(0, 1)), d = hash(i + vec2(1, 1));
+  float k = a - b - c + d;
+  return vec3(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, du * (vec2(b - a, c - a) + k * u.yx));
+}
+vec3 fbmd(vec2 p) {
+  vec3 v = vec3(0.); float a = .5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6), turn = mat2(1.);
+  for (int i = 0; i < 4; i++) { vec3 n = noised(p); v += a * vec3(n.x, n.yz * turn); p = m * p; turn = m * turn; a *= .5; }
+  return v;
 }`;
 
 /** The sky is also the haze that distance fades into, and what the steel reflects. */

@@ -288,19 +288,21 @@ export function ground(shared: Shared, standing: readonly Vector3[]) {
       vertexShader:
         'varying vec3 vWorld; void main() { vWorld = (modelMatrix * vec4(position, 1.)).xyz; gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.); }',
       fragmentShader: `varying vec3 vWorld; uniform vec3 uStanding[${standing.length}]; uniform float uUp; ${NOISE}${SKY}
-        float high(vec2 p) {
-          float ripple = sin(p.y * 17. + fbm(p * .9) * 11. + p.x * 1.6) * .5 + .5;
-          return ripple * .013 * (.35 + .65 * noise(p * .55)) + fbm(p * .8) * .16 + noise(p * 26.) * .0035;
+        // How the sand slopes: ripples bent by slow noise, low dunes, and grain.
+        vec2 slope(vec2 p, float far) {
+          vec3 bend = fbmd(p * .9), size = noised(p * .55);
+          float turn = p.y * 17. + bend.x * 11. + p.x * 1.6;
+          vec2 ripple = cos(turn) * .5 * (vec2(1.6, 17.) + bend.yz * 9.9) * (.35 + .65 * size.x)
+            + (sin(turn) * .5 + .5) * .3575 * size.yz;
+          return ripple * .013 + fbmd(p * .8).yz * .128 + noised(p * 26.).yz * .091 * exp(-far * .12);
         }
         void main() {
           vec2 p = vWorld.xz; float far = length(vWorld - cameraPosition);
-          float e = .006 + far * .0012;
-          float h = high(p);
-          float calm = exp(-far * .06);
-          vec3 n = normalize(vec3((h - high(p + vec2(e, 0.))) / e * calm, 1., (h - high(p + vec2(0., e))) / e * calm));
+          vec2 down = slope(p, far) * exp(-far * .06);
+          vec3 n = normalize(vec3(-down.x, 1., -down.y));
           float shade = sunlight(vWorld);
           float near = 0.;
-          for (int i = 0; i < ${standing.length}; i++) {
+          if (uUp > 0.) for (int i = 0; i < ${standing.length}; i++) {
             vec3 s = uStanding[i];
             float t = (s.y - vWorld.z) / uSun.z;
             vec3 q = vWorld + uSun * t;
@@ -316,5 +318,6 @@ export function ground(shared: Shared, standing: readonly Vector3[]) {
         }`,
     }),
   );
+  mesh.renderOrder = 1; // after what stands on it, so hidden sand is never worked out
   return mesh;
 }
