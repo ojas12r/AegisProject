@@ -41,10 +41,10 @@ export async function start(root: HTMLElement): Promise<() => void> {
     if (el.dataset.is !== String(day)) {
       el.dataset.is = String(day);
       el.children[0].textContent = DATE.format(beads.days.date[day]);
-      const over = beads.days.used[day] > 1;
+      const close = beads.days.used[day] > 0.7;
       el.children[1].textContent =
         signed(data.move[day] / 100, 1) +
-        (over ? `, forecast ${signed(-data.limit[day] / 100, 1)}` : '');
+        (close ? `, forecast ${signed(-data.limit[day] / 100, 1)}` : '');
     }
     put(el, s, -s.r - 10);
     el.dataset.side = s.x > innerWidth - 190 ? 'left' : s.x < 130 ? 'right' : '';
