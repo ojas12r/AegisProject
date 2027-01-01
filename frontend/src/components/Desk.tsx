@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Balance } from './Balance';
 import { Lines, PriceChart } from './Charts';
+import { RiskModels, Worst } from './Risk';
 import { Timeline, usePlay } from './Timeline';
 import {
   api,
@@ -19,11 +20,13 @@ import {
   type Call,
   type Decision,
   type Period,
+  type RiskCheck,
   type ScanRow,
   type Stretch,
+  type Tested,
   type WalkForward,
 } from '@/lib/api';
-import { size } from '@/lib/size';
+import { rule, size } from '@/lib/size';
 import { decide, lean, record } from '@/lib/words';
 
 type Load<T> = { data?: T; error?: string; busy?: boolean };
@@ -31,6 +34,7 @@ type Load<T> = { data?: T; error?: string; busy?: boolean };
 const TABS = [
   ['why', 'Why'],
   ['proof', 'Proof'],
+  ['risk', 'Risk'],
   ['backtest', 'Backtest'],
   ['trade', 'Trade plan'],
 ] as const;
@@ -78,6 +82,7 @@ export function Desk() {
   const [days, runDays] = useLoad<Decision[]>();
   const [bars, runBars] = useLoad<Bar[]>();
   const [proof, runProof] = useLoad<WalkForward>();
+  const [danger, runDanger] = useLoad<RiskCheck>();
   const [bt, runBt] = useLoad<Backtest>();
   const [scan, runScan] = useLoad<ScanRow[]>();
 
@@ -96,6 +101,9 @@ export function Desk() {
   useEffect(() => {
     if (tab === 'proof') runProof(() => api.walkForward(ticker));
   }, [tab, ticker, runProof]);
+  useEffect(() => {
+    if (tab === 'risk') runDanger(() => api.risk(ticker));
+  }, [tab, ticker, runDanger]);
   useEffect(() => {
     if (tab === 'backtest') runBt(() => api.backtest(ticker, period));
   }, [tab, ticker, period, runBt]);
@@ -191,6 +199,7 @@ export function Desk() {
             <button className="button">Weigh it</button>
           </form>
         )}
+        <Link href="/portfolio">Portfolio</Link>
       </header>
 
       <section className={`stage ${d && !error ? call.toLowerCase() : 'hold'}`} aria-busy={busy}>
@@ -323,13 +332,12 @@ export function Desk() {
           <div role="tabpanel">
             {tab === 'why' && d && <Why d={d} voice={voice} />}
             {tab === 'proof' && <Proof state={proof} />}
+            {tab === 'risk' && d && <Danger d={d} state={danger} />}
             {tab === 'backtest' && <Test state={bt} />}
             {tab === 'trade' && d && (
               <Plan
                 d={d}
-                call={call}
                 balance={balance}
-                vetoed={trial?.vetoed ?? d.decision.vetoed_by_volatility}
                 equity={equity}
                 setEquity={setEquity}
                 toTrade={DEMO ? toTrade : undefined}
@@ -523,19 +531,25 @@ function Proof({ state }: { state: Load<WalkForward> }) {
 
   if (!a) return <p>{w.note}</p>;
 
-  const won = a.model.total_return > a.model.buy_hold_return;
-  const skill = a.mean_accuracy - a.mean_base_rate;
+  const v = a.vote;
+  const won = v.total_return > v.buy_hold_return;
+  const rows: [string, Tested][] = [
+    ['Aegis, the full vote', v],
+    ['The same vote, acting on every change', a.vote_daily],
+    ['XGBoost alone', a.model],
+    ['Simple technical rule', a.rule],
+  ];
 
   return (
     <>
       <p className="lead">
         {won
-          ? 'On unseen data the model beat buy and hold'
-          : 'On unseen data buy and hold beat the model'}
-        , {signed(a.model.buy_hold_return)} for holding and {signed(a.model.total_return)} for the
-        model. It called direction right {a.mean_accuracy}% of the time. Always guessing the more
-        common direction scores {a.mean_base_rate}%, so{' '}
-        {skill > 0 ? 'there is a small edge' : 'there is no edge here'}.
+          ? 'On unseen data the vote beat buy and hold'
+          : 'On unseen data buy and hold beat the vote'}
+        , {signed(v.buy_hold_return)} for holding and {signed(v.total_return)} for Aegis after
+        costs. With the same trades on random dates, {Math.round(v.timing_luck * 100)}% of tries do
+        at least as well before costs, so{' '}
+        {v.timing_luck < 0.05 ? 'its timing looks real' : 'its timing has not been shown to work'}.
       </p>
       <Lines
         dates={w.equity_curve.map((p) => p.date)}
@@ -548,34 +562,121 @@ function Proof({ state }: { state: Load<WalkForward> }) {
             values: w.equity_curve.map((p) => p.benchmark),
             dash: true,
           },
-          { name: 'Model', color: '#1d3fd8', values: w.equity_curve.map((p) => p.model) },
-          { name: 'Simple rule', color: '#a86a1c', values: w.equity_curve.map((p) => p.rule) },
+          { name: 'Aegis', color: '#1d3fd8', values: w.equity_curve.map((p) => p.vote) },
+          { name: 'XGBoost alone', color: '#a86a1c', values: w.equity_curve.map((p) => p.model) },
         ]}
       />
       <div className="scroll">
         <table>
           <thead>
             <tr>
-              <th>Unseen quarter</th>
-              <th>Accuracy</th>
-              <th>Model</th>
-              <th>Holding</th>
+              <th>Strategy</th>
+              <th>After costs</th>
+              <th>Before costs</th>
+              <th>Traded a year</th>
+              <th>Worst fall</th>
+              <th>Sharpe ratio, 95% range</th>
             </tr>
           </thead>
           <tbody>
-            {w.folds.map((f) => (
-              <tr key={f.fold}>
-                <td>{day(f.start)}</td>
-                <td>{f.accuracy}%</td>
-                <td className={f.model_return > f.benchmark_return ? 'win' : ''}>
-                  {signed(f.model_return)}
+            {rows.map(([name, r]) => (
+              <tr key={name}>
+                <td>{name}</td>
+                <td>{signed(r.total_return)}</td>
+                <td>{signed(r.gross_return)}</td>
+                <td>{r.turnover_per_year.toFixed(0)}× the account</td>
+                <td>{signed(r.max_drawdown)}</td>
+                <td>
+                  {minus(r.sharpe_ratio)}, from {minus(r.sharpe_low)} to {minus(r.sharpe_high)}
                 </td>
-                <td>{signed(f.benchmark_return)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <p className="soft note">
+        A range that includes zero means the result could be luck. With the trade plan&apos;s size,
+        stops and targets, {a.plan.trades} trades made {signed(a.plan.total_return)}.
+      </p>
+      <div className="why spaced">
+        <div>
+          <h3>What each voice adds</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Vote without</th>
+                <th>Return</th>
+                <th>Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              {w.ablations.map((x) => (
+                <tr key={x.without}>
+                  <td>{NAMES[x.without]}</td>
+                  <td>{signed(x.total_return)}</td>
+                  <td>{signed(x.total_return - v.total_return)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <h3>Each unseen quarter</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>From</th>
+                <th>Aegis</th>
+                <th>Holding</th>
+              </tr>
+            </thead>
+            <tbody>
+              {w.folds.map((f) => (
+                <tr key={f.fold}>
+                  <td>{day(f.start)}</td>
+                  <td className={f.vote_return > f.benchmark_return ? 'win' : ''}>
+                    {signed(f.vote_return)}
+                  </td>
+                  <td>{signed(f.benchmark_return)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
+const minus = (n: number) => n.toFixed(2).replace('-', '−');
+
+function Danger({ d, state }: { d: Decision; state: Load<RiskCheck> }) {
+  const r = d.risk;
+  return (
+    <>
+      {r.available ? (
+        <p className="lead">
+          For every 100 invested at this close, expect to lose more than{' '}
+          <b>{(r.long.var_99 * 100).toFixed(2)}</b> on one day in a hundred. On the worst one day in
+          forty, the average loss is <b>{(r.long.es_975 * 100).toFixed(2)}</b>.
+        </p>
+      ) : (
+        <p className="lead">{r.reason}</p>
+      )}
+      {state.error ? (
+        <Failed text={state.error} />
+      ) : !state.data ? (
+        <Waiting text="Testing four risk models day by day." />
+      ) : (
+        <>
+          {state.data.models.length ? (
+            <RiskModels models={state.data.models} />
+          ) : (
+            <p className="soft">{state.data.note}</p>
+          )}
+          <Worst worst={state.data.worst} crises={state.data.crises} />
+        </>
+      )}
     </>
   );
 }
@@ -587,7 +688,7 @@ function Test({ state }: { state: Load<Backtest> }) {
   return (
     <>
       <p className="lead">
-        The simple technical rule, after 0.15% costs per trade: {signed(m.total_return)} against{' '}
+        The simple technical rule, after costs of 0.15% each way: {signed(m.total_return)} against{' '}
         {signed(m.buy_hold_return)} for holding. Costs alone took {m.cost_drag_pct?.toFixed(1)}{' '}
         points over {total_trades} trades.
       </p>
@@ -646,24 +747,28 @@ function Test({ state }: { state: Load<Backtest> }) {
   );
 }
 
+const LIMIT = {
+  stop: 'The distance to the stop sets this size.',
+  cap: 'The 25% limit on one position sets this size.',
+  cvar: 'The limit on a very bad day sets this size.',
+};
+
 function Plan({
   d,
-  call,
   balance,
-  vetoed,
   equity,
   setEquity,
   toTrade,
 }: {
   d: Decision;
-  call: Call;
   balance: number;
-  vetoed: boolean;
   equity: number;
   setEquity: (n: number) => void;
   toTrade?: () => void;
 }) {
-  const p = size(d, equity, call, balance);
+  const extreme = d.decision.regime === 'EXTREME_VOLATILITY';
+  const { opens, keeps } = rule(balance, extreme);
+  const p = opens ? size(d, equity, balance) : null;
   return (
     <div className="why">
       <div>
@@ -694,11 +799,18 @@ function Plan({
       <div aria-live="polite">
         {!p ? (
           <>
-            <h3>No trade</h3>
+            <h3>No new trade</h3>
             <p>
-              {vetoed
-                ? 'Extreme volatility stopped this trade, so there is nothing to size.'
-                : 'The verdict is hold, so there is nothing to size. The plan appears when the votes lean far enough to act.'}
+              {extreme
+                ? 'Volatility is extreme, so Aegis stays out of the market.'
+                : opens
+                  ? 'There is too little history to measure the risk, so there is no size.'
+                  : 'A new position needs a stronger buy vote than this one. Acting on every small change cost more than it earned.'}
+            </p>
+            <p>
+              {keeps
+                ? 'If you already hold it, keep it. The vote has not turned against it.'
+                : 'If you already hold it, sell it.'}
             </p>
             {toTrade && (
               <button className="plain" onClick={toTrade}>
@@ -708,9 +820,7 @@ function Plan({
           </>
         ) : (
           <>
-            <h3>
-              {call === 'BUY' ? 'Buy' : 'Sell short'} {money(+p.shares.toFixed(2))} shares
-            </h3>
+            <h3>Buy {money(+p.shares.toFixed(2))} shares</h3>
             <dl className="stats">
               <div>
                 <dt>Entry</dt>
@@ -730,8 +840,9 @@ function Plan({
               </div>
             </dl>
             <p className="soft">
-              {p.share.toFixed(1)}% of an account of {money(equity)}. Stop at twice the average
-              daily range, target at three times.
+              {p.share.toFixed(1)}% of an account of {money(equity)}. {LIMIT[p.limit]} On the worst
+              one day in forty it would lose about {money(Math.round(p.badDay))}. A stop cannot help
+              when the price opens below it.
             </p>
           </>
         )}

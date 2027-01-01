@@ -3,14 +3,18 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Lines } from '@/components/Charts';
 import { Copy } from '@/components/Copy';
+import { RiskModels } from '@/components/Risk';
 import { Cutoff, Drivers, Stops, type Stop } from '@/components/Figures';
 import { Verdicts, type Example } from '@/components/Verdicts';
 import {
   signed,
   VERDICT,
+  type BookTest,
   type Decision,
   type ReplayDay,
+  type RiskCheck,
   type Stretch,
+  type Trials,
   type WalkForward,
 } from '@/lib/api';
 import './landing.css';
@@ -31,6 +35,12 @@ const VOTES = [
 ] as const;
 
 const FIXED = [
+  [
+    'The published return belonged to XGBoost, not to the vote',
+    '“Aegis, +21.8%”',
+    'The vote is tested, and both are shown',
+  ],
+  ['The vote traded on every small change', '68 times the account a year', '11 times'],
   ['Signals were matched to prices from the wrong dates', 'Reported −17.9%', 'Reported −2.9%'],
   [
     'The newest five trading days were dropped',
@@ -47,9 +57,10 @@ const FIXED = [
 
 const STACK = [
   ['Models', 'XGBoost with SHAP values, an LSTM written in NumPy'],
-  ['Server', 'Python, FastAPI, pandas'],
+  ['Risk', 'GARCH-filtered VaR and CVaR, and an exact portfolio optimiser'],
+  ['Server', 'Python, FastAPI, pandas, SQLite'],
   ['Interface', 'Next.js, TypeScript'],
-  ['Checks', '27 backend tests, run on every push by GitHub Actions'],
+  ['Checks', '93 backend tests and a risk model check, run on every push'],
 ];
 
 const QUESTIONS = [
@@ -59,7 +70,7 @@ const QUESTIONS = [
   ],
   [
     'Which stocks can it weigh?',
-    'On your computer, any symbol on Yahoo Finance. The demo on this site replays recorded days of the Nifty 50.',
+    'On your computer, any symbol on Yahoo Finance, alone or in a portfolio of up to 30. The demo on this site replays recorded days of the Nifty 50.',
   ],
   [
     'Does it place trades?',
@@ -67,7 +78,7 @@ const QUESTIONS = [
   ],
   [
     'How were the vote weights chosen?',
-    'By hand. Learning them from data is the next thing to try, with the same unseen-data test.',
+    'By hand. In the test, equal weights did about as well, so the exact numbers matter little.',
   ],
 ];
 
@@ -80,13 +91,18 @@ function example(days: ReplayDay[], date: string, label: string): Example {
 }
 
 export default async function Home() {
-  const [replay, full, proof] = await Promise.all([
+  const [replay, full, proof, risk, book, trials] = await Promise.all([
     load<Record<Stretch, ReplayDay[]>>('replay'),
     load<Decision[]>('days-recent'),
     load<WalkForward>('walk-forward'),
+    load<RiskCheck>('risk'),
+    load<BookTest>('portfolio-test'),
+    load<Trials>('trials'),
   ]);
   const { recent, covid } = replay;
-  const { model, num_folds, mean_accuracy, mean_base_rate } = proof.aggregate!;
+  const { vote, model, num_folds } = proof.aggregate!;
+  const filtered = risk.models[0];
+  const { aegis, equal } = book.metrics;
 
   const examples = [
     example(recent, '2023-04-24', 'Buy day'),
@@ -111,6 +127,7 @@ export default async function Home() {
           <nav>
             <a href="#how">How it works</a>
             <a href="#results">Results</a>
+            <a href="#risk">Risk</a>
             <a href="#run">Run it</a>
             <a href={CODE}>GitHub</a>
           </nav>
@@ -173,8 +190,8 @@ export default async function Home() {
               <h2>Go back to any day</h2>
               <p>
                 Aegis hides every later price, trains its models again and gives the verdict it
-                would have given that evening. A test deletes the later prices to prove that the
-                answer stays the same.
+                would have given that evening. Each decision is saved with its prices and settings,
+                so it can be made again later and compared field by field.
               </p>
             </div>
             <Cutoff points={recent} at={cut} call={VERDICT[recent[cut].call]} />
@@ -185,9 +202,9 @@ export default async function Home() {
           <div>
             <h2>In a panic, it stops trading</h2>
             <p>
-              When volatility turns extreme, Aegis blocks new trades. In the 2020 crash it stopped{' '}
-              {COUNT[stops.length]}. That was right {COUNT[saved]} times. The other{' '}
-              {COUNT[stops.length - saved]} times it missed a rise.
+              When volatility turns extreme, Aegis ignores the vote and stays out. In the 2020 crash
+              it overruled {COUNT[stops.length]} votes. That was right {COUNT[saved]} times. The
+              other {COUNT[stops.length - saved]} times it missed a rise.
             </p>
           </div>
           <Stops stops={stops} />
@@ -197,8 +214,9 @@ export default async function Home() {
           <div className="intro">
             <h2>Smaller falls, smaller gains</h2>
             <p>
-              The model learned from two years, traded the next quarter without having seen it, then
-              moved on. This is the result of {num_folds} quarters on the Nifty 50, after costs.
+              The models learned from two years, voted through the next quarter without having seen
+              it, then moved on. This is the whole vote over {num_folds} quarters of the Nifty 50,
+              after costs.
             </p>
           </div>
           <Lines
@@ -211,7 +229,7 @@ export default async function Home() {
                 color: '#6b7594',
                 values: proof.equity_curve.map((p) => p.benchmark),
               },
-              { name: 'Aegis', color: '#1d3fd8', values: proof.equity_curve.map((p) => p.model) },
+              { name: 'Aegis', color: '#1d3fd8', values: proof.equity_curve.map((p) => p.vote) },
             ]}
           />
           <div className="ledger">
@@ -219,14 +237,15 @@ export default async function Home() {
               <h3>What it has achieved</h3>
               <ul>
                 <li>
-                  <b>{signed(model.total_return, 0)}</b> after costs, on data it had never seen
+                  <b>{signed(vote.total_return, 0)}</b> after costs, on data it had never seen
                 </li>
                 <li>
-                  <b>{signed(model.max_drawdown, 0)}</b> at its worst, against{' '}
-                  {signed(model.buy_hold_max_drawdown, 0)} for the index
+                  <b>{signed(vote.max_drawdown, 0)}</b> at its worst, against{' '}
+                  {signed(vote.buy_hold_max_drawdown, 0)} for the index
                 </li>
                 <li>
-                  <b>360</b> past days weighed again, with no later price used
+                  <b>{vote.turnover_per_year.toFixed(0)}×</b> the account traded a year. XGBoost
+                  alone trades {model.turnover_per_year.toFixed(0)}×
                 </li>
               </ul>
             </div>
@@ -234,19 +253,69 @@ export default async function Home() {
               <h3>What it has not achieved</h3>
               <ul>
                 <li>
-                  <b>{signed(model.buy_hold_return, 0)}</b> is what buying and holding made. Aegis
+                  <b>{signed(vote.buy_hold_return, 0)}</b> is what buying and holding made. Aegis
                   did not match it
                 </li>
                 <li>
-                  <b>{mean_accuracy}%</b> of directions called right. Always guessing the more
-                  common one scores {mean_base_rate}%
+                  <b>{Math.round(vote.timing_luck * 100)}%</b> of random timings did at least as
+                  well before costs. An edge is not proven
                 </li>
                 <li>
-                  <b>1</b> index tested so far. Single stocks come next
+                  <b>{signed(trials.chosen.total_return, 0)}</b> from 2012 to 2020, when the index
+                  made {signed(trials.buy_and_hold, 0)}
                 </li>
               </ul>
             </div>
           </div>
+        </section>
+
+        <section className="tint" id="risk">
+          <div className="page">
+            <div className="intro">
+              <h2>The risk forecast has to pass a test</h2>
+              <p>
+                Before sizing a trade, Aegis forecasts how much a very bad day could cost. Four ways
+                of doing that were judged on every trading day since 2000. If the one in use fails,
+                the build stops.
+              </p>
+            </div>
+            <RiskModels models={risk.models} />
+            <p className="soft note">
+              None of them handled 2020. The best one had {filtered.by_year!['2020']} breaches that
+              year, where two or three are normal.
+            </p>
+          </div>
+        </section>
+
+        <section className="page">
+          <div className="intro">
+            <h2>A whole portfolio, with one limit on a bad day</h2>
+            <p>
+              Aegis finds the mix of stocks with the smallest loss on bad days, then holds cash
+              until the worst one day in forty stays under 2%. Over 22 years of 20 US stocks those
+              days lost {aegis.worst_days_pct.toFixed(2)}% on average. Equal amounts of each lost{' '}
+              {equal.worst_days_pct.toFixed(2)}%, and grew faster.
+            </p>
+          </div>
+          <Lines
+            dates={book.curve.map((p) => p.date)}
+            unit="times"
+            log
+            height={380}
+            series={[
+              {
+                name: 'Equal amounts',
+                color: '#6b7594',
+                values: book.curve.map((p) => p.equal),
+              },
+              { name: 'Aegis', color: '#1d3fd8', values: book.curve.map((p) => p.aegis) },
+            ]}
+          />
+          <p className="soft note">
+            Worst fall: {signed(aegis.max_drawdown, 0)} for Aegis, {signed(equal.max_drawdown, 0)}{' '}
+            for equal amounts. All 20 companies were still large in 2022, which flatters both.{' '}
+            <Link href="/portfolio">See the portfolio</Link>
+          </p>
         </section>
 
         <section className="page">

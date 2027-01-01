@@ -87,13 +87,13 @@ export function Cutoff({
 
 export type Stop = { date: string; wanted: Call; later: number; right: boolean };
 
-/** Every trade the volatility rule blocked, and what the index did next. */
+/** Every vote the volatility rule overruled, and what the index did next. */
 export function Stops({ stops }: { stops: Stop[] }) {
   const max = Math.max(...stops.map((s) => Math.abs(s.later)));
   return (
     <figure className="panel stops">
       <figcaption>
-        <b>Trades stopped in the 2020 crash</b>
+        <b>Votes overruled in the 2020 crash</b>
       </figcaption>
       <table>
         <thead>
@@ -120,7 +120,7 @@ export function Stops({ stops }: { stops: Stop[] }) {
                 </span>
                 <span className="amount">{signed(s.later)}</span>
               </td>
-              <td>{s.right ? 'Good stop' : 'Missed'}</td>
+              <td>{s.right ? 'Right' : 'Missed'}</td>
             </tr>
           ))}
         </tbody>

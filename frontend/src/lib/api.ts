@@ -8,6 +8,10 @@ export type Voice = {
   abstained: boolean;
   says: Call | 'ABSTAIN';
 };
+export type Side = 'long' | 'short' | 'none';
+export type Limit = 'stop' | 'cap' | 'cvar';
+/** One-day losses as a fraction of the position. */
+export type RiskForecast = { days: number; var_99: number; es_975: number };
 export type Decision = {
   ticker: string;
   as_of: string;
@@ -46,6 +50,11 @@ export type Decision = {
       }[];
     }
   >;
+  /** What to hold after today's close, for someone with no position and for someone who is long. */
+  action: { if_none: Side; if_long: Side; if_short: Side };
+  risk:
+    | { available: false; reason: string }
+    | { available: true; long: RiskForecast; short: RiskForecast };
   risk_plan: {
     tradeable: boolean;
     reason: string | null;
@@ -56,6 +65,8 @@ export type Decision = {
     stop_loss_price: number | null;
     take_profit_price: number | null;
     risk_amount: number;
+    cvar_amount: number;
+    limited_by: Limit | null;
     risk_reward_ratio: number | null;
   };
 };
@@ -76,6 +87,14 @@ export type Backtest = {
   trades: { side: string; from: string; to: string; days: number; return_pct: number }[];
   total_trades: number;
 };
+/** A tested strategy, with how much it traded and how sure the result is. */
+export type Tested = Metrics & {
+  gross_return: number;
+  turnover_per_year: number;
+  sharpe_low: number;
+  sharpe_high: number;
+  timing_luck: number;
+};
 export type WalkForward = {
   note?: string;
   folds: {
@@ -84,6 +103,7 @@ export type WalkForward = {
     end: string;
     accuracy: number;
     base_rate: number;
+    vote_return: number;
     model_return: number;
     benchmark_return: number;
   }[];
@@ -92,10 +112,81 @@ export type WalkForward = {
     folds_beating_buy_hold: number;
     mean_accuracy: number;
     mean_base_rate: number;
-    model: Metrics;
-    rule: Metrics;
+    vote: Tested;
+    vote_daily: Tested;
+    model: Tested;
+    rule: Tested;
+    plan: Metrics & { trades: number; exits: Record<string, number>; halted_on: string | null };
   };
-  equity_curve: { date: string; model: number; rule: number; benchmark: number }[];
+  ablations: { without: string; total_return: number; sharpe_ratio: number }[];
+  equity_curve: { date: string; vote: number; model: number; rule: number; benchmark: number }[];
+};
+export type RiskModel = {
+  model: string;
+  days: number;
+  from: string;
+  to: string;
+  breaches: number;
+  expected: number;
+  worst_250_days: number;
+  tests: { right_number: number; spread_out: number; cvar_large_enough: number };
+  passed: boolean;
+  by_year?: Record<string, number>;
+};
+export type RiskCheck = {
+  models: RiskModel[];
+  note?: string | null;
+  worst: { days: number; from: string; to: string; return_pct: number }[];
+  crises: { name: string; return_pct: number }[];
+};
+export type Check = { name: string; value_pct: number; limit_pct: number; ok: boolean };
+export type Book = {
+  id: string;
+  as_of: string;
+  equity: number;
+  invested_pct: number;
+  var_pct: number;
+  cvar_pct: number;
+  cvar_amount: number;
+  holdings: {
+    ticker: string;
+    shares: number;
+    price: number;
+    weight_pct: number;
+    cvar_share_pct: number;
+  }[];
+  orders: { ticker: string; side: 'buy' | 'sell'; shares: number }[];
+  turnover_pct: number;
+  cost: number;
+  checks_before: Check[];
+  checks_after: Check[];
+  worst: RiskCheck['worst'];
+  crises: RiskCheck['crises'];
+};
+type BookResult = {
+  total_return: number;
+  cagr: number;
+  sharpe_ratio: number;
+  sharpe_low: number;
+  sharpe_high: number;
+  max_drawdown: number;
+  worst_days_pct: number;
+  turnover_per_year: number;
+  invested_pct: number;
+};
+export type BookTest = {
+  from: string;
+  to: string;
+  metrics: { aegis: BookResult; equal: BookResult };
+  curve: { date: string; aegis: number; equal: number }[];
+};
+/** How the trading rule was chosen: every variant scored on 2012 to 2020, then one look at later years. */
+export type Trials = {
+  chosen: Tested;
+  buy_and_hold: number;
+  before: Tested;
+  unseen: { chosen: Tested; before: Tested; buy_and_hold: number };
+  trials: unknown[];
 };
 export type Bar = {
   Date: string;
@@ -190,6 +281,11 @@ export const api = {
     DEMO ? demo<Backtest>(`backtest-${period}`) : post<Backtest>('/backtest', { ticker, period }),
   walkForward: (ticker: string) =>
     DEMO ? demo<WalkForward>('walk-forward') : post<WalkForward>('/walk-forward', { ticker }),
+  risk: (ticker: string) => (DEMO ? demo<RiskCheck>('risk') : post<RiskCheck>('/risk', { ticker })),
+  portfolio: (ask: { tickers: string[]; equity: number; holdings: Record<string, number> }) =>
+    DEMO ? demo<Book>('portfolio') : post<Book>('/portfolio', ask),
+  /** The portfolio rules on 22 years of 20 US stocks. The same recorded result with or without a server. */
+  portfolioTest: () => demo<BookTest>('portfolio-test'),
   scan: (tickers: string[]) =>
     read<{ rows: ScanRow[] }>(`${BASE}/scan?tickers=${encodeURIComponent(tickers.join(','))}`).then(
       (r) => r.rows,
@@ -202,6 +298,12 @@ export const NAMES: Record<string, string> = {
   lstm: 'LSTM',
   sentiment: 'News',
   volatility: 'Volatility',
+};
+export const MODELS: Record<string, string> = {
+  filtered: 'Filtered history',
+  garch_t: 'GARCH, Student t',
+  historical: 'Plain history',
+  normal: 'Bell curve',
 };
 export const VERDICT: Record<Call, string> = { BUY: 'Buy', SELL: 'Sell', HOLD: 'Hold' };
 export const signed = (n: number, digits = 1) => {

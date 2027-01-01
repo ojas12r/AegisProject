@@ -1,7 +1,7 @@
 """Record a verdict for every trading day of two stretches of Nifty 50 history.
 
-Each day goes through the public /decision endpoint with `as_of` set, so the models are trained again
-on what was known at that close and nothing after it. Takes a few minutes.
+Each day runs the live decision code with `as_of` set, so the models are trained again on what was known at
+that close and nothing after it. Takes a few minutes.
 """
 
 import json
@@ -11,15 +11,13 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ["AEGIS_DATA"] = "sample"
+os.environ.update(AEGIS_DATA="sample", AEGIS_DB=":memory:", OMP_NUM_THREADS="1")
 sys.path.insert(0, str(ROOT / "backend"))
 
 import main
 from data.data_fetcher import sample_prices
-from fastapi.testclient import TestClient
 
-main.LIMIT = 10_000
-api, out = TestClient(main.app), ROOT / "frontend/public/demo"
+out = ROOT / "frontend/public/demo"
 STRETCHES = {
     "covid": ("2020-01-15", "2020-06-30"),
     "recent": ("2022-07-28", "2023-07-27"),
@@ -27,9 +25,7 @@ STRETCHES = {
 
 
 def weigh(day: str) -> dict:
-    response = api.post("/decision", json={"ticker": "^NSEI", "as_of": day})
-    response.raise_for_status()
-    body = response.json()
+    body = main.verdict_on("^NSEI", day)
     assert body["as_of"] == day, f"asked for {day}, got {body['as_of']}"
     return body
 

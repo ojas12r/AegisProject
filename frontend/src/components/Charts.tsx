@@ -85,17 +85,23 @@ export function PriceChart({ bars }: { bars: Bar[] }) {
 }
 
 type Series = { name: string; color: string; values: number[]; dash?: boolean };
-const FORMATS = { growth: (n: number) => signed((n - 1) * 100, 0), money };
+const FORMATS = {
+  growth: (n: number) => signed((n - 1) * 100, 0),
+  times: (n: number) => n.toFixed(1) + '×',
+  money,
+};
 export function Lines({
   dates,
   series,
   unit,
   height = 300,
+  log = false,
 }: {
   dates: string[];
   series: Series[];
   unit: keyof typeof FORMATS;
   height?: number;
+  log?: boolean; // equal distances mean equal percentage changes, for long histories
 }) {
   const format = FORMATS[unit];
 
@@ -110,14 +116,16 @@ export function Lines({
     return () => ro.disconnect();
   }, []);
 
-  const all = series.flatMap((s) => s.values);
+  const scale = log ? Math.log : (n: number) => n;
+  const all = series.flatMap((s) => s.values.map(scale));
   const lo = Math.min(...all);
   const hi = Math.max(...all);
   const pad = (hi - lo) * 0.06 || 1;
 
   const right = 118;
   const x = (i: number) => (i / (dates.length - 1)) * (width - right);
-  const y = (v: number) => height - 30 - ((v - lo + pad) / (hi - lo + 2 * pad)) * (height - 44);
+  const y = (v: number) =>
+    height - 30 - ((scale(v) - lo + pad) / (hi - lo + 2 * pad)) * (height - 44);
 
   const ends = series
     .map((s) => ({ ...s, end: s.values.at(-1)!, ly: y(s.values.at(-1)!) }))
