@@ -63,7 +63,7 @@ Before sizing anything, Aegis forecasts tomorrow's VaR (99%) and CVaR (97.5%). F
 | Plain history, 1,000 days | 71 | 0.12 | under 0.001 | 0.19 | fail |
 | Normal, 250 days | 116 | under 0.001 | under 0.001 | under 0.001 | fail |
 
-`scripts/validate_risk.py --check` runs in CI and stops the build if the model in use fails. None of the four handled 2020: the best had 12 breaches that year, which is Basel's red zone. Details and limits are in [docs/risk-model.md](docs/risk-model.md).
+`scripts/validate_risk.py --check` runs in CI and stops the build if the model in use fails. None of the four handled 2020: the best had 11 breaches that year and the one in use had 12, which is Basel's red zone. Details and limits are in [docs/risk-model.md](docs/risk-model.md).
 
 ## Portfolio
 
