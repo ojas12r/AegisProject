@@ -5,9 +5,13 @@ services:
     environment:
       AEGIS_ORIGINS: http://localhost:3000
       AEGIS_DATA: ${AEGIS_DATA:-yahoo}
+      AEGIS_DB: /data/aegis.db
+    volumes: ["decisions:/data"]
   frontend:
     build:
       context: ./frontend
       args: { NEXT_PUBLIC_API_URL: http://localhost:8000 }
     ports: ["3000:3000"]
     depends_on: { backend: { condition: service_healthy } }
+volumes:
+  decisions:

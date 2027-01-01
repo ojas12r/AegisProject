@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0
+
+- **Correction: the published result was not the vote's.** The README and the site showed +21.8% as Aegis. That was XGBoost alone. The walk-forward now trades the five-voice vote, and XGBoost has its own line. The vote with the old trading rule made +2.3%.
+- **A risk engine that is tested.** One-day VaR and CVaR from filtered historical simulation, three challenger models, and a CI check that fails the build when the model in use fails Kupiec, Christoffersen or the shortfall test. CVaR now limits every position.
+- **Portfolios.** Up to 30 stocks, exact smallest-CVaR weights, risk by holding, limits, whole-share orders, and a 22-year backtest.
+- **Far less trading.** A position needs a strong vote to open and is kept until the vote turns. Long only. Chosen from 30 variants on 2012 to August 2020, all of them published. Turnover fell from 68 to 11 times the account a year.
+- **Every decision is saved and can be replayed** from its exact prices, settings and versions, with a check for edited records.
+- **Luck is shown.** Each result has a 95% Sharpe range, a random-timing test and its cost before and after. The chosen rule has a deflated Sharpe ratio.
+- **The trade plan is backtested** with its sizes, stops, targets, gaps and drawdown halt.
+- **Indian cost schedules** for delivery and futures, at the rates from 1 April 2026.
+
+Changed for API users: `/decision` adds `id`, `action` and `risk`. In `/walk-forward`, `aggregate.vote` is the headline result. `/backtest` reports `costs.buy_bps` and `costs.sell_bps`.
+
 ## 2.1.1
 
 - **The trade plan can be resized in the demo.** The account box was switched off there. Position sizing now also runs in the page, and a test checks it against every plan the backend recorded.
