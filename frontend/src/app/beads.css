@@ -314,21 +314,20 @@ html:not(.live) .cue {
 .notes .note[data-side='right'] {
   translate: -12% -100%;
 }
-.notes .wall {
-  opacity: var(--seen);
-}
 .field .notes .wall {
-  padding-right: 14px;
+  padding-top: 12px;
   font-weight: 640;
-  translate: -100% calc(-1 * var(--up) - 2px);
+  opacity: var(--seen);
+  translate: -50% 0;
 }
 .notes .wall::after {
   content: '';
   position: absolute;
-  top: 0;
-  right: -1px;
+  bottom: 100%;
+  left: 50%;
   width: 2px;
   height: var(--up);
+  margin-left: -1px;
   background: var(--dark);
 }
 .notes .crash {
